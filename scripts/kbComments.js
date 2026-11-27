@@ -6,6 +6,11 @@
  * with a hidden data block holding the anchor, which is what the extension
  * reads back. This file is the one place that knows that layout.
  *
+ * A comment is on words (the anchor holds the words and their neighbours) or
+ * on a whole capture, image or video (the anchor holds `media`, the kind, and
+ * `name`, the file's name, with no words: the item is found by its block id
+ * alone, so recapturing or replacing the file changes nothing).
+ *
  * Pure: no DOM, no chrome, no imports. Node-tested.
  */
 
@@ -26,10 +31,32 @@ export const goneMessage = how => (how === 'resolved' ? 'This comment has been r
 /** The anchor as one line of JSON, with < and > escaped so "-->" can never close the comment early. */
 function dataBlock(anchor) {
   const { guide, page, block, quote, before, after } = anchor;
-  const json = JSON.stringify({ v: 1, guide, page, block, quote, before, after })
+  const media = MEDIA_KINDS[anchor.media] ? { media: anchor.media, name: String(anchor.name ?? '') } : {};
+  const json = JSON.stringify({ v: 1, guide, page, block, quote, before, after, ...media })
     .replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   return DATA_OPEN + json + DATA_CLOSE;
 }
+
+// The kinds of media a comment can be on, and what each is called.
+const MEDIA_KINDS = { capture: 'Capture', image: 'Image', video: 'Video' };
+
+/** What a kind of media is called ("Capture", "Image", "Video"); '' for anything else. */
+export const mediaKindName = kind => (Object.hasOwn(MEDIA_KINDS, kind) ? MEDIA_KINDS[kind] : '');
+
+/**
+ * The file name a media item goes by, from its `src`: the last part of the
+ * path, without a query or a `#only-light` ending. A capture is a light and a
+ * dark file: its name leaves out which (`x-light-mode.png` → `x.png`).
+ */
+export function mediaName(src, kind) {
+  let name = String(src ?? '').split(/[?#]/)[0].split('/').pop() ?? '';
+  try { name = decodeURIComponent(name); } catch { /* as written */ }
+  if (kind === 'capture') name = name.replace(/-(light|dark)-mode(?=\.[^.]+$|$)/, '');
+  return name;
+}
+
+/** How a media anchor's item is named where a text comment quotes its words: "[Capture] x.png". */
+const mediaLabel = anchor => `[${mediaKindName(anchor.media)}] ${String(anchor.name ?? '').replace(/\s+/g, ' ').trim()}`.trim();
 
 /** The "[guide title](live url)" line. */
 const linkLine = (guideTitle, liveUrl) => `[${guideTitle}](${liveUrl})`;
@@ -44,14 +71,18 @@ const quoteBlock = quote => String(quote).split('\n').map(l => '> ' + l).join('\
  * @returns {{title: string, body: string}}
  */
 export function buildIssue({ text, guideTitle, liveUrl, anchor }) {
-  const flat = String(anchor.quote).replace(/\s+/g, ' ').trim();
+  // A comment on a capture, image or video names the item where the words would be quoted.
+  const media = mediaKindName(anchor.media) ? mediaLabel(anchor) : '';
+  const quoted = media || anchor.quote;
+  const flat = String(quoted).replace(/\s+/g, ' ').trim();
   const cut = flat.length > TITLE_QUOTE_MAX ? flat.slice(0, TITLE_QUOTE_MAX) + '…' : flat;
-  const body = [text, TEXT_END, quoteBlock(anchor.quote), linkLine(guideTitle, liveUrl), dataBlock(anchor)].join('\n\n');
+  const body = [text, TEXT_END, quoteBlock(quoted), linkLine(guideTitle, liveUrl), dataBlock(anchor)].join('\n\n');
   // Over the title limit: the guide's title is cut, never the `: "…"` around the quote.
-  const room = TITLE_MAX - (cut.length + 4);
+  const tail = media ? `: ${cut}` : `: "${cut}"`;
+  const room = TITLE_MAX - tail.length;
   const name = String(guideTitle);
   const shown = name.length > room ? name.slice(0, room - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : name;
-  return { title: `${shown}: "${cut}"`, body };
+  return { title: shown + tail, body };
 }
 
 /**
@@ -81,7 +112,10 @@ function readAnchor(body) {
     const d = JSON.parse(body.slice(at + DATA_OPEN.length, end));
     if (!d || typeof d !== 'object') return null;
     const s = k => (typeof d[k] === 'string' ? d[k] : '');
-    return { guide: s('guide'), page: s('page'), block: s('block'), quote: s('quote'), before: s('before'), after: s('after') };
+    const anchor = { guide: s('guide'), page: s('page'), block: s('block'), quote: s('quote'), before: s('before'), after: s('after') };
+    // Only on a comment made on a capture, image or video.
+    if (mediaKindName(d.media)) Object.assign(anchor, { media: d.media, name: s('name') });
+    return anchor;
   } catch { return null; }
 }
 
@@ -152,6 +186,15 @@ export function makeAnchor(model, start, end, { guide, page }) {
   };
 }
 
+/**
+ * The anchor for a whole capture, image or video: its block id, its kind and its file's name, no words.
+ * Null without a block id (nothing to find it by again) or for another kind of thing.
+ */
+export function makeMediaAnchor({ block, media, name }, { guide, page }) {
+  if (!block || !mediaKindName(media)) return null;
+  return { guide, page, block: String(block), quote: '', before: '', after: '', media, name: String(name ?? '') };
+}
+
 /** Every place `quote` sits wholly inside text[lo, hi), overlaps included. */
 function occurrences(text, quote, lo, hi) {
   const found = [];
@@ -174,6 +217,9 @@ function contextScore(text, i, len, { before, after }) {
  * put a heading on opposite sides of its marker (on the built page the section's id span follows the
  * heading; in the editor the heading is the marker), and because a quote can move to an earlier block.
  *
+ * A comment on a capture, image or video is where its block is, and nowhere once that has gone: the
+ * result then carries `media: true` and the block's id, for the item to be looked up on the page.
+ *
  * @returns {{start: number, end: number, found: true}|{start: number, found: false}|null}
  *   `found: false` points at the block's start; null when the quote and the block are both gone
  */
@@ -181,6 +227,9 @@ export function findAnchor(model, anchor) {
   const { text } = model;
   const quote = anchor.quote;
   const block = model.blocks.find(b => b.id === anchor.block);
+  if (mediaKindName(anchor.media)) {
+    return block ? { start: block.start, end: block.start, found: true, media: true, block: block.id } : null;
+  }
   if (quote) {
     let hits = block ? occurrences(text, quote, block.start, block.end) : [];
     const own = hits.length > 0;
@@ -206,12 +255,15 @@ export function commentsForGuide(comments, { guide, page, blockIds }) {
   });
 }
 
-/** Entries `{ comment, at }` in page order; those with no place (`at` null) last, oldest first. */
+/**
+ * Entries `{ comment, at }` in page order; those with no place (`at` null) last, oldest first. A media
+ * item holds no words, so it starts where the words after it do: it comes before a comment on those.
+ */
 export function orderComments(entries) {
   const byAge = (x, y) => (x.comment.createdAt < y.comment.createdAt ? -1 : x.comment.createdAt > y.comment.createdAt ? 1 : 0);
   return [...entries].sort((x, y) => {
     if (!x.at || !y.at) return x.at ? -1 : y.at ? 1 : byAge(x, y);
-    return x.at.start - y.at.start || byAge(x, y);
+    return x.at.start - y.at.start || (y.at.media ? 1 : 0) - (x.at.media ? 1 : 0) || byAge(x, y);
   });
 }
 

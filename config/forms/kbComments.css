@@ -300,6 +300,19 @@ html.mb-kb-host[data-mb-theme="dark"]  { --mb-dark: 1; }
   }
 }
 
+/* The clicked comment's capture, image or video: a ring in the same yellow
+   (a highlight only marks words). The class is on the item itself. */
+.mb-kb-media-commented {
+  outline: .15rem solid oklch(0.88 0.19 100);
+  outline-offset: .15rem;
+}
+@container style(--mb-dark: 1) {
+  .mb-kb-media-commented { outline-color: oklch(0.84 0.16 95); }
+}
+/* A comment on one names it where a text comment quotes its words: no quote marks. */
+.mb-kb-comment__quote.--media::before,
+.mb-kb-comment__quote.--media::after { content: none; }
+
 /* ── The pull-out panel and its header button (kbCommentsPanel.js) ──────── */
 
 .mb-kb-comments-btn { position: relative; }

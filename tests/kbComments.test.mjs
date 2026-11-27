@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildIssue, parseIssue, withText, withPage, makeAnchor, findAnchor, commentsForGuide, orderComments, stackTops, clampTops, boundTops, authorHue, AUTHOR_HUES } from '../scripts/kbComments.js';
+import { buildIssue, parseIssue, withText, withPage, makeAnchor, makeMediaAnchor, mediaName, mediaKindName, findAnchor, commentsForGuide, orderComments, stackTops, clampTops, boundTops, authorHue, AUTHOR_HUES } from '../scripts/kbComments.js';
 import { textModel } from '../scripts/kbCommentsUi.js';
 
 const anchor = { guide: 'g1', page: 'docs/pages/overview.md', block: 'b1', quote: 'click Save', before: 'Then ', after: ' to finish' };
@@ -320,4 +320,75 @@ test("a user's colour: the same for the same login whatever its case, one of the
   assert.equal(authorHue(null), null);
   const seen = new Set(['priya-s', 'sam-ops', 'dana-k', 'kb-tester', 'ollie-opus'].map(authorHue));
   assert.ok(seen.size >= 3, 'different people mostly get different colours');
+});
+
+// ── Comments on a capture, image or video ──
+
+const where = { guide: 'g1', page: 'docs/pages/overview.md' };
+const mediaAnchor = makeMediaAnchor({ block: 'm1', media: 'capture', name: 'pick-workspace.png' }, where);
+
+test('a media anchor holds the block, the kind and the name, and no words', () => {
+  assert.deepEqual(mediaAnchor, { ...where, block: 'm1', quote: '', before: '', after: '', media: 'capture', name: 'pick-workspace.png' });
+  assert.equal(makeMediaAnchor({ block: '', media: 'capture', name: 'x.png' }, where), null);
+  assert.equal(makeMediaAnchor({ block: 'm1', media: 'button', name: 'x' }, where), null);
+  assert.equal(makeMediaAnchor({ block: 'm1', media: 'constructor', name: 'x' }, where), null);
+});
+
+test('a media comment builds an issue that names the item, and parses back', () => {
+  const built = buildIssue({ text: 'Out of date', guideTitle: 'Adding a contractor', liveUrl: 'u', anchor: mediaAnchor });
+  assert.equal(built.title, 'Adding a contractor: [Capture] pick-workspace.png');
+  assert.match(built.body, /<!-- mb-text-end -->\n\n> \[Capture\] pick-workspace\.png\n\n/);
+  const c = parseIssue(issueOf(built));
+  assert.equal(c.text, 'Out of date');
+  assert.deepEqual(c.anchor, mediaAnchor);
+});
+
+test('a text comment gains no media fields, and an unknown kind is read as text', () => {
+  const built = buildIssue({ text: 't', guideTitle: 'G', liveUrl: 'u', anchor });
+  assert.ok(!built.body.includes('"media"'));
+  const odd = built.body.replace('"after":" to finish"', '"after":" to finish","media":"pin","name":"x"');
+  assert.deepEqual(parseIssue(issueOf({ body: odd })).anchor, anchor);
+});
+
+test('a media comment keeps its kind and name through an edit and a page move', () => {
+  const built = buildIssue({ text: 'old', guideTitle: 'G', liveUrl: 'u', anchor: mediaAnchor });
+  assert.deepEqual(parseIssue(issueOf({ body: withText(built.body, 'new') })).anchor, mediaAnchor);
+  const moved = parseIssue(issueOf({ body: withPage(built.body, 'docs/pages/other.md', 'u2', 'Other') }));
+  assert.deepEqual(moved.anchor, { ...mediaAnchor, page: 'docs/pages/other.md' });
+  assert.equal(moved.text, 'old');
+});
+
+test('a long guide title is cut for a media comment, never the item', () => {
+  const built = buildIssue({ text: 't', guideTitle: 'G'.repeat(400), liveUrl: 'u', anchor: mediaAnchor });
+  assert.equal(built.title.length, 250);
+  assert.ok(built.title.endsWith('…: [Capture] pick-workspace.png'));
+});
+
+test('a media comment is where its block is, wherever that has moved, and nowhere once it has gone', () => {
+  const model = { text: 'One two three', blocks: [{ id: 'a', start: 0, end: 4 }, { id: 'm1', start: 4, end: 4 }, { id: 'b', start: 4, end: 13 }] };
+  assert.deepEqual(findAnchor(model, mediaAnchor), { start: 4, end: 4, found: true, media: true, block: 'm1' });
+  const moved = { text: 'One two three', blocks: [{ id: 'a', start: 0, end: 13 }, { id: 'm1', start: 13, end: 13 }] };
+  assert.equal(findAnchor(moved, mediaAnchor).start, 13);
+  assert.equal(findAnchor({ text: 'One', blocks: [{ id: 'a', start: 0, end: 3 }] }, mediaAnchor), null);
+});
+
+test('media comments take their place in page order and belong to the guide by block id', () => {
+  const model = { text: 'One two', blocks: [{ id: 'a', start: 0, end: 4 }, { id: 'm1', start: 4, end: 4 }, { id: 'b', start: 4, end: 7 }] };
+  const words = { number: 1, createdAt: '1', anchor: { ...anchor, block: 'b', quote: 'two', before: '', after: '' } };
+  const media = { number: 2, createdAt: '2', anchor: { ...mediaAnchor, guide: '', page: '' } };
+  const first = { number: 3, createdAt: '3', anchor: { ...anchor, block: 'a', quote: 'One', before: '', after: '' } };
+  const ordered = orderComments([words, media, first].map(comment => ({ comment, at: findAnchor(model, comment.anchor) })));
+  assert.deepEqual(ordered.map(e => e.comment.number), [3, 2, 1]);
+  assert.deepEqual(commentsForGuide([media], { guide: 'g9', page: 'p9', blockIds: new Set(['m1']) }), [media]);
+});
+
+test('the name a media item goes by', () => {
+  assert.equal(mediaName('../../assets/media/occ-captures/dashboard/pick-workspace-light-mode.png#only-light', 'capture'), 'pick-workspace.png');
+  assert.equal(mediaName('/assets/media/occ-captures/x-dark-mode.png#only-dark', 'capture'), 'x.png');
+  assert.equal(mediaName('/assets/media/images/site%20plan.jpg?v=2', 'image'), 'site plan.jpg');
+  assert.equal(mediaName('/assets/media/videos/x-light-mode.mp4', 'video'), 'x-light-mode.mp4');
+  assert.equal(mediaName('/a/100%.png', 'image'), '100%.png');
+  assert.equal(mediaName('', 'image'), '');
+  assert.equal(mediaKindName('video'), 'Video');
+  assert.equal(mediaKindName('toString'), '');
 });

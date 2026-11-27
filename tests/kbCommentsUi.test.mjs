@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { textModel, pointAt, offsetAt, relativeDate, popupSpot, markerId } from '../scripts/kbCommentsUi.js';
+import { textModel, pointAt, offsetAt, relativeDate, popupSpot, mediaSpot, markerId } from '../scripts/kbCommentsUi.js';
 import { makeAnchor, findAnchor } from '../scripts/kbComments.js';
 
 // Stand-in text nodes: only their identity matters to the model.
@@ -145,4 +145,31 @@ test('an element with an empty id is not a block marker', () => {
   assert.equal(markerId(elt({ mbNode: '' })), null);
   assert.equal(markerId(elt({ uuid: '' })), null);
   assert.equal(markerId(elt({ uuid: 'u1' }, false)), null);
+});
+
+// ── The comment icon on a capture, image or video ──
+
+const rectOf = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+const icon = { w: 32, h: 32 };
+const view = { w: 1440, h: 900, top: 48 };
+
+test('the media icon sits inside the bottom right corner', () => {
+  assert.deepEqual(mediaSpot(rectOf(400, 300, 600, 400), icon, view), { left: 960, top: 660 });
+});
+
+test('on a small item the icon keeps what room there is each side', () => {
+  // 50 high: 8 fits under it; 36 high: only 2 does.
+  assert.deepEqual(mediaSpot(rectOf(400, 300, 200, 50), icon, view), { left: 560, top: 310 });
+  assert.deepEqual(mediaSpot(rectOf(400, 300, 200, 36), icon, view), { left: 560, top: 302 });
+});
+
+test('a corner below the window is followed in; an item out of sight has no icon', () => {
+  assert.deepEqual(mediaSpot(rectOf(400, 500, 600, 800), icon, view), { left: 960, top: 860 });
+  assert.equal(mediaSpot(rectOf(400, 880, 600, 800), icon, view), null); // only its top edge shows
+  assert.equal(mediaSpot(rectOf(400, -400, 600, 430), icon, view), null); // what shows is under the header
+  assert.deepEqual(mediaSpot(rectOf(400, -400, 600, 500), icon, view), { left: 960, top: 60 });
+});
+
+test('a video with its own controls: the icon stands above them', () => {
+  assert.deepEqual(mediaSpot(rectOf(400, 300, 600, 400), icon, view, { lift: 44 }), { left: 960, top: 616 });
 });

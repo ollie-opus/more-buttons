@@ -8,6 +8,12 @@
  * (the CSS Custom Highlight API: nothing is added to the article); clicking
  * anywhere else clears that. Nothing is highlighted otherwise.
  *
+ * A capture, an image or a video has no words to select: the same icon comes
+ * up in its bottom right corner while the pointer is on it, on the live page
+ * and in edit mode alike, and the comment is on the whole item (found again by
+ * its block id). Clicking such a comment scrolls to the item and puts a yellow
+ * ring round it.
+ *
  * The comments are GitHub issues (kbCommentsClient.js). They load in the
  * background: startKbComments returns at once, and a token that cannot reach
  * the comments repo leaves the page exactly as it was.
@@ -33,7 +39,7 @@
  * Node-tested; the rest needs a DOM.
  */
 
-import { buildIssue, makeAnchor, findAnchor, commentsForGuide, orderComments, authorEl, BODY_MAX } from './kbComments.js';
+import { buildIssue, makeAnchor, makeMediaAnchor, mediaName, mediaKindName, findAnchor, commentsForGuide, orderComments, authorEl, BODY_MAX } from './kbComments.js';
 import { loadLucideBodies, lucideSvg } from './lucideIcons.js';
 import { setThemeTip, KB_HOST } from './kbSite.js';
 import { currentGithubLogin } from './repoClient.js';
@@ -42,6 +48,11 @@ import { mountHeaderButton, mountPanel, titleFromDocument } from './kbCommentsPa
 import { mountMargin, marginRoom } from './kbCommentsMargin.js';
 
 const HIGHLIGHT = 'mb-kb-comment';
+// On the capture, image or video of the clicked comment. Not an `mb-kb-comments…` name: an element
+// with one of those is taken for this module's own and left out of the model.
+const MEDIA_RING = 'mb-kb-media-commented';
+// The room a video's own controls take along its bottom edge: the icon stands above them.
+const VIDEO_CONTROLS = 44;
 const STYLESHEET_ID = 'mb-kb-comments-stylesheet';
 const SAVE_FAILED = "Couldn't save the comment.";
 // The room left between the site's header and the words a clicked comment scrolls to.
@@ -308,6 +319,74 @@ export function popupSpot(rect, size, view, gap = 4) {
   return { left, top };
 }
 
+/**
+ * Where the comment icon goes on a capture, image or video: inside its bottom
+ * right corner, `inset` in from both edges (less on an item too small for
+ * that), `lift` above the bottom edge on top of it. A corner out of the window
+ * is followed in: the icon stays on the part of the item in sight. Null when
+ * no part that could hold it is (`view.top` is where the site's header ends).
+ *
+ * @param {{top: number, left: number, right: number, bottom: number, width: number, height: number}} rect - the item's
+ * @param {{w: number, h: number}} size - the icon's
+ * @param {{w: number, h: number, top?: number}} view - the window's
+ */
+export function mediaSpot(rect, size, view, { inset = 8, lift = 0 } = {}) {
+  const fit = (room, need) => Math.max(0, Math.min(inset, (room - need) / 2));
+  const dx = fit(rect.width, size.w);
+  const dy = fit(rect.height - lift, size.h);
+  const left = Math.min(rect.right - dx, view.w - dx) - size.w;
+  const top = Math.min(rect.bottom - lift - dy, view.h - dy) - size.h;
+  if (left < Math.max(0, rect.left) || top < Math.max(view.top ?? 0, rect.top)) return null;
+  return { left, top };
+}
+
+const MEDIA_COMPS = new Set(['capture', 'image', 'video']);
+
+/**
+ * The media item an `img` or `video` is, as `{ id, kind, holder }`: its block's
+ * id, 'capture' | 'image' | 'video', and the element holding it. Null for an
+ * image in a line of text, or in a block with no id.
+ *
+ * Editor: the item is the content of its own block,
+ * `.mb-kb-leaf[data-mb-kind="leaf"][data-mb-comp="capture|image|video"]`
+ * (kbPageRender.js). Built page: it is alone in a paragraph after its hidden
+ * id span, a capture as a light and a dark image (checked on
+ * /pages/adding-a-contractor/, 2026-11-23: `<p><span data-uuid="…"
+ * style="display:none"></span> <img … src="…/occ-captures/…-light-mode.png#only-light">
+ * <img … src="…-dark-mode.png#only-dark"></p>`).
+ */
+export function mediaBlockOf(el) {
+  if (!el || (el.tagName !== 'IMG' && el.tagName !== 'VIDEO')) return null;
+  const leaf = el.closest('[data-mb-kind="leaf"]');
+  if (leaf) {
+    const id = leaf.dataset.mbNode;
+    const kind = leaf.dataset.mbComp;
+    return id && MEDIA_COMPS.has(kind) ? { id, kind, holder: leaf } : null;
+  }
+  let p = el.parentElement;
+  if (p?.tagName === 'A') p = p.parentElement; // an image that is a link
+  if (p?.tagName !== 'P' || p.textContent.trim()) return null;
+  const first = p.firstElementChild;
+  const id = first?.matches('span[data-uuid]') ? first.dataset.uuid : '';
+  if (!id) return null;
+  const src = el.getAttribute('src') ?? '';
+  const kind = el.tagName === 'VIDEO' ? 'video' : (/#only-(light|dark)$/.test(src) || src.includes('/occ-captures/')) ? 'capture' : 'image';
+  return { id, kind, holder: p };
+}
+
+/**
+ * The media of the block with this id, as `{ holder, els }` (a capture's light
+ * and dark images are both in `els`); null when the block is not on the page.
+ * The id may have come from an issue: it is only compared, never put in a selector.
+ */
+export function mediaOfBlock(article, id) {
+  if (!id) return null;
+  const marker = [...article.querySelectorAll(MARKER)].find(e => markerId(e) === id);
+  if (!marker) return null;
+  const holder = marker.matches('[data-mb-node]') ? marker : marker.parentElement;
+  return { holder, els: [...holder.querySelectorAll('img, video')] };
+}
+
 /** The live page's full url, for the link in an issue (always the real site's, whatever host the page came from). */
 const liveLink = page => `https://${KB_HOST}${page.liveUrl}`;
 
@@ -508,6 +587,9 @@ export function startKbComments(opts) {
   let sheet = null;        // our hold on the stylesheet
   let pop = null;          // the selection's comment icon
   let pending = null;      // the anchor the icon would comment on
+  let mediaPop = null;     // the comment icon on a capture, image or video
+  let hoverEl = null;      // the image or video the pointer is on
+  let keysHeld = false;    // edit mode: Shift, Cmd or Ctrl is down (the editor's own gestures)
   let onBar = false;       // the icon for `pending` is the one on the format bar
   let pointerDown = false;
   let checkTimer = 0;
@@ -619,8 +701,20 @@ export function startKbComments(opts) {
     return out;
   }
 
+  /** The first of these elements that is showing. */
+  const showing = els => els.find(e => e.getClientRects().length) ?? null;
+
   function topOf(at) {
     if (!at) return null;
+    if (at.media) {
+      // The item's own top; when it is not showing (a tab not shown), the nearest box round it that is.
+      const m = mediaOfBlock(article, at.block);
+      for (let e = m && (showing(m.els) ?? m.holder); e && article.contains(e); e = e.parentElement) {
+        const r = e.getBoundingClientRect();
+        if (r.width || r.height) return r.top + win.scrollY;
+      }
+      return null;
+    }
     const range = getModel().rangeFor(at.start, at.found ? at.end : at.start);
     if (!range) return null;
     const box = [...range.getClientRects()].find(r => r.width || r.height);
@@ -696,9 +790,13 @@ export function startKbComments(opts) {
     text.after(err);
   }
 
-  /** The "Original text changed" note and the old words, when the words are not on the page. */
+  /**
+   * The "Original text changed" note and the old words, when the words are not
+   * on the page; for a capture, image or video that is not, what it was.
+   */
   function markChanged(card, c, at) {
     const changed = !at || !at.found;
+    const media = mediaKindName(c.anchor.media);
     let note = card.querySelector(':scope > .mb-kb-comment__changed');
     if (changed === !!note) return;
     if (!changed) {
@@ -706,8 +804,10 @@ export function startKbComments(opts) {
       card.querySelector(':scope > .mb-kb-comment__quote')?.remove();
       return;
     }
-    note = el(doc, 'p', 'mb-kb-comment__changed', 'Original text changed');
-    const quote = el(doc, 'blockquote', 'mb-kb-comment__quote', c.anchor.quote);
+    note = el(doc, 'p', 'mb-kb-comment__changed', media ? `${media} not on this page` : 'Original text changed');
+    const quote = media
+      ? el(doc, 'blockquote', 'mb-kb-comment__quote --media', c.anchor.name)
+      : el(doc, 'blockquote', 'mb-kb-comment__quote', c.anchor.quote);
     card.querySelector(':scope > .mb-kb-comment__replies').before(note, quote);
   }
 
@@ -717,8 +817,14 @@ export function startKbComments(opts) {
     if (active == null) return;
     cards.get(active)?.classList.remove('--active');
     active = null;
-    win.CSS?.highlights?.delete(HIGHLIGHT);
+    clearMarks();
     relayout();
+  }
+
+  /** Take the yellow off the clicked comment's words, or its capture, image or video. */
+  function clearMarks() {
+    win.CSS?.highlights?.delete(HIGHLIGHT);
+    for (const e of article.querySelectorAll('.' + MEDIA_RING)) e.classList.remove(MEDIA_RING);
   }
 
   /** Show the content tabs and open the collapsed admonitions that hold `node`. */
@@ -741,6 +847,11 @@ export function startKbComments(opts) {
       const holder = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
       r = holder.getBoundingClientRect();
     }
+    scrollToBox(r);
+  }
+
+  /** Brings the top of a box in the window to the top of the screen, just clear of the site's sticky header. */
+  function scrollToBox(r) {
     const header = win.document.querySelector('.md-header')?.getBoundingClientRect();
     const clear = Math.max(0, header?.bottom || 0) + SCROLL_GAP;
     const reduce = win.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -748,6 +859,15 @@ export function startKbComments(opts) {
   }
 
   function highlight(at, { scroll }) {
+    if (at.media) {
+      // A whole capture, image or video: a ring round it (a highlight only marks words).
+      const m = mediaOfBlock(article, at.block);
+      if (!m) return;
+      if (scroll) reveal(m.holder);
+      for (const e of m.els) e.classList.add(MEDIA_RING);
+      if (scroll) scrollToBox((showing(m.els) ?? m.holder).getBoundingClientRect());
+      return;
+    }
     const range = getModel().rangeFor(at.start, at.found ? at.end : at.start);
     if (!range) return;
     if (scroll) reveal(range.startContainer);
@@ -793,7 +913,10 @@ export function startKbComments(opts) {
     const who = el(doc, 'div', 'mb-kb-comment__who');
     who.append(authorEl(doc, login));
     meta.append(who);
-    const quote = el(doc, 'blockquote', 'mb-kb-comment__quote', anchor.quote);
+    const media = mediaKindName(anchor.media);
+    const quote = media
+      ? el(doc, 'blockquote', 'mb-kb-comment__quote --media', anchor.name ? `${media}: ${anchor.name}` : media)
+      : el(doc, 'blockquote', 'mb-kb-comment__quote', anchor.quote);
     const box = el(doc, 'textarea', 'mb-kb-comments__input');
     box.rows = 2;
     box.maxLength = BODY_MAX;
@@ -986,26 +1109,104 @@ export function startKbComments(opts) {
   const queueCheck = () => { if (!checkTimer) checkTimer = win.setTimeout(checkSelection, 0); };
 
   function follow() {
+    placeMediaPop();
     if (!pending || !pop || onBar) return; // the format bar follows its text itself
     const range = articleSelection();
     if (range) placePop(range); else hidePop();
   }
 
+  // ── The comment icon on a capture, image or video ──
+  // One icon, moved to the item the pointer is on: inside its bottom right
+  // corner. It is on <body> like the selection's, so nothing is added to the
+  // article and the editor's own listeners on it never see a press on the icon.
+  // In edit mode it stands aside for the editor's gestures: gone while Shift,
+  // Cmd or Ctrl is held and while a press or a drag is under way.
+
+  function makeMediaPop() {
+    mediaPop = el(doc, 'div', 'mb-kb-comments-pop mb-kb-comments-pop--media');
+    mediaPop.hidden = true;
+    const btn = el(doc, 'button', 'mb-kb-comments-pop__btn');
+    btn.type = 'button';
+    btn.innerHTML = lucideSvg('message-square-plus'); // the extension's own bundled markup
+    setThemeTip(doc, btn, 'Add a comment');
+    // Pressing it takes no focus: text being typed in the draft keeps its place.
+    btn.addEventListener('mousedown', e => e.preventDefault());
+    btn.addEventListener('click', commentOnMedia);
+    mediaPop.append(btn);
+    doc.body.append(mediaPop);
+  }
+
+  /** The item the pointer is on, when it can be commented on now. */
+  function hoverItem() {
+    if (!hoverEl?.isConnected || dead || !shown() || quiet() || pointerDown || keysHeld) return null;
+    return mediaBlockOf(hoverEl);
+  }
+
+  function placeMediaPop() {
+    if (!mediaPop) return;
+    if (!hoverItem()) { mediaPop.hidden = true; return; }
+    mediaPop.hidden = false; // shown to be measured
+    const header = doc.querySelector('.md-header')?.getBoundingClientRect();
+    const spot = mediaSpot(
+      hoverEl.getBoundingClientRect(),
+      { w: mediaPop.offsetWidth, h: mediaPop.offsetHeight },
+      { w: doc.documentElement.clientWidth, h: win.innerHeight, top: Math.max(0, header?.bottom || 0) },
+      { lift: hoverEl.tagName === 'VIDEO' && hoverEl.controls ? VIDEO_CONTROLS : 0 },
+    );
+    if (!spot) { mediaPop.hidden = true; return; }
+    mediaPop.style.left = `${spot.left}px`;
+    mediaPop.style.top = `${spot.top}px`;
+  }
+
+  function commentOnMedia() {
+    const item = hoverEl?.isConnected ? mediaBlockOf(hoverEl) : null;
+    if (!item) return;
+    const m = getModel();
+    const name = mediaName(hoverEl.getAttribute('src') || hoverEl.currentSrc, item.kind);
+    const anchor = makeMediaAnchor({ block: item.id, media: item.kind, name }, { guide: m.guideId, page: page.livePath });
+    if (anchor) openCompose(anchor);
+  }
+
+  function onPointerMove(e) {
+    const t = e.target instanceof win.Element ? e.target : null;
+    if (mediaPop.contains(t)) return; // on the icon: it stays for the item it is on
+    const over = t && (t.tagName === 'IMG' || t.tagName === 'VIDEO') && article.contains(t) && !isOurs(t) && !isChrome(t) ? t : null;
+    const held = heldKeys(e);
+    if (!over && !hoverEl && held === keysHeld) return; // the usual case: nothing to do
+    hoverEl = over;
+    keysHeld = held;
+    placeMediaPop();
+  }
+
+  const heldKeys = e => mode === 'edit' && (e.shiftKey || e.metaKey || e.ctrlKey);
+  const onKey = e => {
+    const held = heldKeys(e);
+    if (held === keysHeld) return;
+    keysHeld = held;
+    placeMediaPop();
+  };
+
   // ── Start, re-anchor, stop ──
 
   function wire() {
     makePop();
+    makeMediaPop();
+    listen(doc, 'mousemove', onPointerMove, { capture: true, passive: true });
+    listen(doc.documentElement, 'mouseleave', () => { hoverEl = null; placeMediaPop(); });
+    listen(doc, 'keydown', onKey, true);
+    listen(doc, 'keyup', onKey, true);
     listen(doc, 'selectionchange', () => { if (pointerDown) hidePop(); else queueCheck(); });
     listen(doc, 'pointerdown', e => {
       const t = e.target instanceof win.Element ? e.target : null;
-      if (pop?.contains(t)) return;
+      if (pop?.contains(t) || mediaPop?.contains(t)) return;
       pointerDown = true;
+      placeMediaPop();
       if (!t?.closest('li.mb-kb-comment, .mb-kb-comments-panel, .mb-kb-comments-btn')) clearActive();
     }, true);
-    listen(doc, 'pointerup', () => { pointerDown = false; queueCheck(); }, true);
+    listen(doc, 'pointerup', () => { pointerDown = false; queueCheck(); placeMediaPop(); }, true);
     // A drag (the text's own, or a block's) or a cancelled pointer never sends a pointerup.
-    listen(doc, 'pointercancel', () => { pointerDown = false; }, true);
-    listen(doc, 'dragend', () => { pointerDown = false; }, true);
+    listen(doc, 'pointercancel', () => { pointerDown = false; placeMediaPop(); }, true);
+    listen(doc, 'dragend', () => { pointerDown = false; placeMediaPop(); }, true);
     listen(doc, 'keyup', queueCheck, true);
     listen(win, 'scroll', follow, { capture: true, passive: true });
     listen(win, 'resize', () => {
@@ -1112,10 +1313,11 @@ export function startKbComments(opts) {
     model = null;
     if (!client || !observer) return; // still loading: it draws when it is ready
     if (!shown()) hidePop();
+    placeMediaPop(); // the item it was on may have gone, or been drawn somewhere else
     adopt();
     draw(); // also finds out again where the list belongs
     if (active != null) {
-      win.CSS?.highlights?.delete(HIGHLIGHT);
+      clearMarks();
       const c = comments.find(x => x.number === active);
       const at = c && findAnchor(getModel(), c.anchor);
       if (at) highlight(at, { scroll: false });
@@ -1152,10 +1354,11 @@ export function startKbComments(opts) {
       button?.remove();
       button = null;
       pop?.remove();
+      mediaPop?.remove();
       for (const bar of bars) bar.querySelectorAll(':scope > .mb-kb-comments-barbtn, :scope > .mb-kb-comments-barsep').forEach(e => e.remove());
       bars.clear();
       list.remove();
-      if (active != null) win.CSS?.highlights?.delete(HIGHLIGHT);
+      if (active != null) clearMarks();
       sheet?.release();
       sheet = null;
     },
