@@ -4,6 +4,9 @@ import {
   isInternalHrefShape,
   buildInternalTreeNodes,
   resolveInternalHref,
+  flattenInternalPages,
+  rankPages,
+  pageForHref,
 } from '../scripts/internalPages.js';
 
 let passed = 0;
@@ -118,6 +121,45 @@ test('resolveInternalHref resolves ../index.md to Home', () => {
 test('resolveInternalHref returns null for unknown pages and external hrefs', () => {
   assert.equal(resolveInternalHref('nope.md', LISTED, UNLISTED), null);
   assert.equal(resolveInternalHref('https://x.com/adding-an-asset.md', LISTED, UNLISTED), null);
+});
+
+// --- flattenInternalPages / rankPages / pageForHref ---
+
+const TWINS = [...LISTED, { name: 'Archive', children: [{ name: 'Overview', value: 'pages/old-overview.md' }] }];
+
+test('flattenInternalPages lists every page once, listed first, with its section', () => {
+  const pages = flattenInternalPages(LISTED, UNLISTED);
+  assert.deepEqual(pages.map(p => p.href), ['../index.md', 'registering-an-employee.md', 'adding-an-asset.md', 'overview.md', 'managing-opus-compliance-cloud.md']);
+  assert.deepEqual(pages.map(p => p.section), ['', 'Employees', 'Guides', 'System', 'Guides']);
+  assert.deepEqual(pages.map(p => p.unlisted), [false, false, false, false, true]);
+});
+test('flattenInternalPages drops a page listed twice and marks shared names', () => {
+  const pages = flattenInternalPages(TWINS, LISTED);
+  assert.equal(pages.length, 5);
+  assert.deepEqual(pages.filter(p => p.twin).map(p => p.href), ['overview.md', 'old-overview.md']);
+});
+test('rankPages with nothing typed gives the pages as they are, up to max', () => {
+  const pages = flattenInternalPages(LISTED, UNLISTED);
+  assert.equal(rankPages(pages, '  ').length, 5);
+  assert.equal(rankPages(pages, '', 2).length, 2);
+});
+test('rankPages puts a name starting with the query before a word start, then the rest', () => {
+  const pages = flattenInternalPages(LISTED, UNLISTED);
+  assert.deepEqual(rankPages(pages, 'a').map(p => p.label).slice(0, 2), ['Adding an asset', 'Registering an employee']);
+  assert.deepEqual(rankPages(pages, 'opus').map(p => p.label), ['Managing Opus Compliance Cloud']);
+});
+test('rankPages needs every word, and reads the section and the file too', () => {
+  const pages = flattenInternalPages(LISTED, UNLISTED);
+  assert.deepEqual(rankPages(pages, 'employees reg').map(p => p.href), ['registering-an-employee.md']);
+  assert.deepEqual(rankPages(pages, 'index').map(p => p.label), ['Home']);
+  assert.deepEqual(rankPages(pages, 'zebra'), []);
+});
+test('pageForHref finds a page by any spelling of its file', () => {
+  const pages = flattenInternalPages(LISTED, UNLISTED);
+  assert.equal(pageForHref(pages, 'pages/overview.md').label, 'Overview');
+  assert.equal(pageForHref(pages, 'index.md').label, 'Home');
+  assert.equal(pageForHref(pages, 'https://x.com/overview.md'), null);
+  assert.equal(pageForHref(pages, 'nope.md'), null);
 });
 
 console.log(`\n${passed} passed`);

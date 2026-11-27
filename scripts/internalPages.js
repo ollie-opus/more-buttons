@@ -84,3 +84,64 @@ export function loadInternalNav() {
     .catch(() => ({ listed: [], unlisted: [] }));
   return _navPromise;
 }
+
+// ── Pages as a flat, searchable list (the in-page editor's link and button menus) ──
+
+// Every linkable page once, in nav order (listed first): { href, label,
+// section, unlisted, twin }. `section` is the nav folder the page is in ('' at
+// the top); `twin` says another page has the same name, so the name alone does
+// not tell them apart.
+export function flattenInternalPages(listedItems, unlistedItems) {
+  const out = [];
+  const seen = new Set();
+  const walk = (nodes, section, unlisted) => {
+    for (const n of nodes ?? []) {
+      if (n.children) { walk(n.children, n.name, unlisted); continue; }
+      const href = navValueToHref(n.value);
+      if (seen.has(href)) continue;
+      seen.add(href);
+      out.push({ href, label: n.name, section, unlisted, twin: false });
+    }
+  };
+  walk(listedItems, '', false);
+  walk(unlistedItems, '', true);
+  const count = new Map();
+  for (const p of out) count.set(p.label.toLowerCase(), (count.get(p.label.toLowerCase()) ?? 0) + 1);
+  for (const p of out) p.twin = count.get(p.label.toLowerCase()) > 1;
+  return out;
+}
+
+// The pages matching `query`, best first: every word typed must be somewhere in
+// the page's name, section or file. A name that starts with what was typed
+// leads, then a name with a word that does, then a name holding it, then the
+// rest; nav order within each. Nothing typed gives the pages as they are.
+export function rankPages(pages, query, max = Infinity) {
+  const q = String(query ?? '').toLowerCase().trim();
+  if (!q) return pages.slice(0, max);
+  const words = q.split(/\s+/);
+  const tiers = [[], [], [], []];
+  for (const p of pages) {
+    const name = p.label.toLowerCase();
+    const all = `${name} ${p.section.toLowerCase()} ${p.href.toLowerCase()}`;
+    if (!words.every(w => all.includes(w))) continue;
+    const tier = name.startsWith(q) ? 0
+      : name.split(/[^a-z0-9]+/).some(w => w.startsWith(words[0])) && words.every(w => name.includes(w)) ? 1
+        : name.includes(q) ? 2 : 3;
+    tiers[tier].push(p);
+  }
+  return tiers.flat().slice(0, max);
+}
+
+// The page an href points at, among flattened pages (any spelling resolveInternalHref takes).
+export function pageForHref(pages, href) {
+  if (!isInternalHrefShape(href)) return null;
+  const base = baseOf(String(href).trim());
+  return pages.find(p => baseOf(p.href) === base) ?? null;
+}
+
+// The flat list, read once per page load (loadInternalNav's memo).
+let _pagesPromise = null;
+export function loadInternalPages() {
+  _pagesPromise ??= loadInternalNav().then(({ listed, unlisted }) => flattenInternalPages(listed, unlisted));
+  return _pagesPromise;
+}

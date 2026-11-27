@@ -2,6 +2,7 @@ import { markSpans, renderDocHtml, iconMarkup } from './markdownInline.js';
 import { applyMarker, applyLink, linkAt, applySupport, supportAt, applyIcon, iconAt, stripFormatting, toggleList, indentSelection, isListLineAt, insertHorizontalRule } from './markdownToolbarActions.js';
 import { attachLabelEditing } from './labelPills.js';
 import { attachIconMenu } from './iconPills.js';
+import { attachLinkMenu } from './linkPills.js';
 import { serialize, serializeWithSelection, placeCaret } from './richEditorMapping.js';
 import { attachIconPicker, getLucideSvgMarkup, loadLucideNames, paintIcons } from './iconPicker.js';
 import { renderTree, applySearch } from './kbTree.js';
@@ -195,10 +196,12 @@ export function attachRichSurface(surface, { value = '', placeholder = '', inlin
   };
 
   buildButtons(rte);
-  attachLinkPopover(rte);
-  // Icons are chosen from pills floating by the text (iconPills.js), not a popover.
+  // Links and icons are chosen from pills floating by the text (linkPills.js,
+  // iconPills.js), not a popover.
+  rte.linkMenu = attachLinkMenu(rte, { applyResult, currentSelection, clearArmed });
+  rte.openLinkPopover = () => { rte.iconMenu?.close(); rte.linkMenu.open(); };
   rte.iconMenu = attachIconMenu(rte, { applyResult, currentSelection, clearArmed });
-  rte.openIconPopover = () => rte.iconMenu.open();
+  rte.openIconPopover = () => { rte.linkMenu.close(); rte.iconMenu.open(); };
   if (!inline) attachAiPopover(rte);
   attachFloat(rte, host);
   attachSlashMenu(rte, host); // before the surface's own key handling: the open menu takes Enter / Escape
@@ -302,7 +305,8 @@ function attachFloat(rte, host) {
     const menu = !pop && f.menuOpen();
     const showBar = !pop && !menu && !!sel && !sel.isCollapsed && !f.down && !rte.disabled && rte.buttons.length > 0
       && !rte.labelEdit?.isOpen() // a label's colours float there instead (labelPills.js)
-      && !rte.iconMenu?.isOpen(); // or the icons (iconPills.js)
+      && !rte.iconMenu?.isOpen()  // or the icons (iconPills.js)
+      && !rte.linkMenu?.isOpen(); // or a link's choices (linkPills.js)
     setHidden(bar, !showBar);
     const show = (pop || menu || showBar) && !!f.at;
     setHidden(host, !show);

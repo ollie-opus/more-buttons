@@ -123,7 +123,8 @@ import { componentsMarkdown, uuidOfComponent, stripUUIDSpans } from './component
 import { ADMONITION_TYPE_LABELS, splitTitleMeta, joinTitleMeta, generateUUID } from './admonitions.js';
 import { buildSectionTree, readSectionDescription, hasH3Children, locateSectionByUUID } from './sections.js';
 import { SUPPORT_ONCLICK, isSupportOnclick } from './mdButtons.js';
-import { isInternalHrefShape } from './internalPages.js';
+import { isInternalHrefShape, loadInternalPages, pageForHref, rankPages } from './internalPages.js';
+import { pageMatchPills } from './linkPills.js';
 import { langWarningFor, NO_COMMENT_LANGS, languageOptions, hasAnnotationMarker } from './codeAnnotations.js';
 import { toModel, fromModel, readModel, modelHtml, codeInnerHtml, markerLines, lineCount, filledLines, paintNums, hlLineSet, toggleHlLine, shiftHlLines, guardBubbles, placeCaret, caretOffset, paintHl, paintCodeBlocks, attachCodeHover, openAnnTip, closeAnnTips, ANN } from './kbCode.js';
 import { loadLabelPalette, paintLabelVars } from './labelPalette.js';
@@ -2430,6 +2431,7 @@ const YES_NO = [['yes', 'Yes', 'edit'], ['no', 'No', 'grey']];
 const pills = (label, options, value, set, hint) => ({ kind: 'pills', label, options, value, set, hint });
 const titleCase = s => s.replace(/(^|[\s-])([a-z])/g, (_, gap, ch) => gap + ch.toUpperCase());
 
+let sitePages = null;   // the site's pages, once read (a button's Internal page is searched for among them)
 let lucideNames = null; // the icons there are, once read (an icon's field takes no other name)
 
 // Mac's Ctrl+click is the right button's: the menu's key is Cmd there, Ctrl elsewhere.
@@ -2596,6 +2598,16 @@ function buildBlockMenu() {
     if (!f) return;
     // Only an icon there is: anything else typed there is dropped.
     if (f.kind === 'icon' && input.value.trim() && lucideNames && !lucideNames.includes(typedIconName(input.value))) { syncBlockMenu(); return; }
+    if (f.kind === 'page') {
+      // A page there is, by its name or its file; a file typed whole (one not in the navigation yet) is taken as typed.
+      const typed = input.value.trim();
+      const page = sitePages && typed ? pageForHref(sitePages, typed) ?? sitePages.find(p => p.label.toLowerCase() === typed.toLowerCase()) : null;
+      if (page || !typed || isInternalHrefShape(typed)) apply(() => f.set(page?.href ?? typed));
+      else syncBlockMenu();
+      clearMatches(input.closest('[data-f]'));
+      placeBlockMenu();
+      return;
+    }
     if (f.kind === 'size') apply(() => f.set(input.closest('[data-f]').querySelector('input[type="radio"]:checked')?.value ?? 'none', input.value));
     else apply(() => f.set(input.value));
   };
@@ -2626,20 +2638,27 @@ function buildBlockMenu() {
         const first = e.target.value.trim() && rankMatches(lucideNames, e.target.value)[0];
         if (first) e.target.value = first;
       }
+      // In a page's field, the first page matching it.
+      if (fieldAt(e.target)?.kind === 'page' && e.target.dataset.dirty && sitePages && e.target.value.trim()) {
+        const first = rankPages(sitePages, e.target.value, 1)[0];
+        if (first) e.target.value = first.href;
+      }
       commitText(e.target);
     }
   });
   menu.body.addEventListener('click', e => {
     // A type pill (an admonition's), or an icon offered under a field searched in.
-    const pick = e.target.closest('[data-type], [data-icon-name]');
+    const pick = e.target.closest('[data-type], [data-icon-name], [data-page-href]');
     if (pick) {
-      const value = pick.dataset.type ?? pick.dataset.iconName;
-      // What was typed to find the icon is not itself applied.
-      if (pick.dataset.iconName) pick.closest('[data-f]').querySelectorAll('[data-dirty]').forEach(input => delete input.dataset.dirty);
+      const value = pick.dataset.type ?? pick.dataset.iconName ?? pick.dataset.pageHref;
+      // What was typed to find the icon (or the page) is not itself applied.
+      if (pick.dataset.iconName || pick.dataset.pageHref) pick.closest('[data-f]').querySelectorAll('[data-dirty]').forEach(input => delete input.dataset.dirty);
       menu.flush();
       const f = fieldAt(pick);
+      const fieldEl = pick.closest('[data-f]');
       if (f && value !== f.value) apply(() => f.set(value));
       else if (f) syncBlockMenu();
+      if (pick.dataset.pageHref) { clearMatches(fieldEl); placeBlockMenu(); }
       return;
     }
     const btn = e.target.closest('[data-act]');
@@ -2834,6 +2853,14 @@ function iconSpan(name) {
 }
 
 // One field of the menu: a group of pills under its heading (floatMenu.js).
+// The field a part of the menu is for, as the menu's spec has it now.
+const specField = el => state?.menu.spec?.fields[Number(el.dataset.f)] ?? null;
+// Put away the matches offered under a field searched in.
+function clearMatches(el) {
+  const matches = el?.querySelector('.mb-fm__row.--matches');
+  if (matches) { matches.replaceChildren(); matches.hidden = true; }
+}
+
 function buildField(f, i) {
   if (f.kind === 'heading' || f.kind === 'note') {
     const el = document.createElement('div');
@@ -2882,6 +2909,27 @@ function buildField(f, i) {
       placeBlockMenu();
     };
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(offer, 90); });
+    row.append(input);
+    el.append(matches);
+  } else if (f.kind === 'page') {
+    // One of the site's pages: searched for by name, picked from the matches
+    // offered under the field (linkPills.js pageMatchPills, as a link's are).
+    const input = menuInput('text', f.placeholder);
+    const matches = menuRow();
+    matches.classList.add('--matches');
+    matches.hidden = true;
+    let timer = 0;
+    const offer = async () => {
+      sitePages ??= await loadInternalPages().catch(() => []);
+      if (!input.isConnected || document.activeElement !== input) return;
+      const now = specField(el);
+      const pills = pageMatchPills(sitePages, input.dataset.dirty ? input.value : '', now?.value ?? '');
+      matches.replaceChildren(...pills);
+      matches.hidden = !pills.length;
+      placeBlockMenu();
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(offer, 90); });
+    input.addEventListener('focus', () => { input.select(); offer(); });
     row.append(input);
     el.append(matches);
   } else if (f.kind === 'size') {
@@ -2936,6 +2984,18 @@ function paintField(el, f) {
       input.value = f.value ?? '';
       // An icon was taken (or the field left as it was): its matches go.
       if (f.kind === 'icon') { const matches = el.querySelector('.mb-fm__row.--matches'); matches.replaceChildren(); matches.hidden = true; }
+    }
+  } else if (f.kind === 'page') {
+    const input = el.querySelector('input');
+    if (!input.dataset.dirty) {
+      // The page by its name, once the pages are read; a file not among them as it is.
+      const show = () => {
+        const value = specField(el)?.value ?? '';
+        if (input.isConnected && !input.dataset.dirty) input.value = (sitePages && pageForHref(sitePages, value)?.label) || value;
+      };
+      show();
+      if (!sitePages) loadInternalPages().then(list => { sitePages = list; show(); }).catch(() => {});
+      if (document.activeElement !== input) clearMatches(el);
     }
   } else if (f.kind === 'size') {
     const input = el.querySelector('input[type="number"]');
@@ -3867,8 +3927,10 @@ function buttonSettings(md, hit) {
       }),
       support
         ? { kind: 'note', text: 'Opens the support widget popup instead of navigating.' }
-        : { kind: 'text', value: dest,
-          placeholder: destKind === 'internal' ? 'The page\'s file, e.g. overview.md' : 'Where the button links to, e.g. /signup or https://…',
+        : destKind === 'internal'
+          ? { kind: 'page', value: dest, placeholder: 'Search pages…',
+            set: v => edit(uuid, c => { c.btn.destination = v.trim().replace(/[\s)]/g, '') || '#'; }) }
+          : { kind: 'text', value: dest, placeholder: 'Where the button links to, e.g. /signup or https://…',
           set: v => edit(uuid, c => { c.btn.destination = v.trim().replace(/[\s)]/g, '') || '#'; }) },
       { kind: 'icon', label: 'Icon', hint: '(optional)', value: (btn.icon ?? '').replace(/^lucide\//, ''), placeholder: 'Search icons, e.g. arrow-right',
         set: v => edit(uuid, c => {

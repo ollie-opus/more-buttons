@@ -6832,6 +6832,21 @@ html.mb-kb-dragging .mb-kb-frame:not(.--bound) { display: none; }
   max-width: 100%;
 }
 .mb-fm__break { flex-basis: 100%; height: 0; }
+/* Room under a menu's last pill: a menu is placed on the page, and one that
+   ends at the page's own end would have its last pill on the window's edge
+   with nothing left to scroll. This reaches past it (unseen, taking no
+   clicks, and no part of the menu's own height), so the page scrolls on. */
+.mb-fm::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 1px;
+  height: 28px;
+  pointer-events: none;
+}
+/* A quiet second part of a pill's text (the section a page is in). */
+.mb-fm__sub { color: var(--quiet); font-size: 12px; white-space: nowrap; }
 
 .mb-fm__pill {
   --c: rgb(148, 163, 184);

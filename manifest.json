@@ -155,6 +155,7 @@
         "scripts/labelPills.js",
         "scripts/floatMenu.js",
         "scripts/iconPills.js",
+        "scripts/linkPills.js",
         "scripts/colourSwatchPopover.js",
         "scripts/knowledgeBaseSettings.js",
         "scripts/audienceTags.js",
