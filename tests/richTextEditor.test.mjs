@@ -48,6 +48,20 @@ test('slash opens at the start of the text, a line, or after a space', () => {
   assert.equal(slashOpensAt('one /', 4), true);
 });
 
+test('slash opens at the start of bold, linked or otherwise marked text', () => {
+  assert.equal(slashOpensAt('1. **/Stacked Bars** – As', 5), true);  // typed at the start of a list item that opens in bold
+  assert.equal(slashOpensAt('**/Stacked**', 2), true);
+  assert.equal(slashOpensAt('one ***/two***', 7), true);
+  assert.equal(slashOpensAt('one ==/two==', 6), true);
+  assert.equal(slashOpensAt('one [/two](x.md)', 5), true);
+  assert.equal(slashOpensAt('one\n~~/two~~', 6), true);
+});
+
+test('slash after the end of marked text stays text', () => {
+  assert.equal(slashOpensAt('**and**/or', 7), false);
+  assert.equal(slashOpensAt('and*/or', 4), false);
+});
+
 test('slash inside a word or a URL stays text', () => {
   assert.equal(slashOpensAt('and/or', 3), false);
   assert.equal(slashOpensAt('https://x', 6), false);

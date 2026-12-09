@@ -396,8 +396,14 @@ const SLASH_ITEMS = [
 
 // Pure: may a `/` typed at source offset `at` open the menu? Only at the start
 // of the text or a line, or after white space ("and/or" and URLs stay text).
+// The markers that open bold, a link and the like are not text: a `/` typed at
+// the start of bold text sits after `**` in the source, and what counts is
+// what stands before those ("**and**/or" stays text, its markers close).
 export function slashOpensAt(value, at) {
-  return value[at] === '/' && (at === 0 || /\s/.test(value[at - 1]));
+  if (value[at] !== '/') return false;
+  let before = at;
+  while (before > 0 && '*^~=['.includes(value[before - 1])) before--;
+  return before === 0 || /\s/.test(value[before - 1]);
 }
 
 // Pure: a list typed the markdown way. With the caret just after `- `, `* `
@@ -643,6 +649,38 @@ export function renderSurface(rte) {
 export function syncSurfaceFromTextarea(textarea) {
   const rte = textarea?.closest?.('.mb-rte')?._rte;
   if (rte) renderSurface(rte);
+}
+
+// A space typed at the very start of bold (or otherwise marked, or linked)
+// text goes in FRONT of the mark, not into it: the browser would put it inside,
+// where it is no part of what was made bold and where the next thing typed or
+// inserted (an icon from the `/` menu) would land inside the bold as well.
+// Takes the keystroke over when it applies and says so.
+const SPACE_OUT_OF = 'strong,b,em,i,u,s,strike,del,mark,a';
+function spaceBeforeMark(rte, e) {
+  if (e.inputType !== 'insertText' || (e.data !== ' ' && e.data !== '\u00a0')) return false;
+  const sel = window.getSelection();
+  if (!sel || !sel.isCollapsed || !rte.surface.contains(sel.anchorNode)) return false;
+  const { anchorNode, anchorOffset } = sel;
+  // The caret stands at the start of a text node, or in an element just before
+  // one of its children (where the browser types into that child).
+  let cur = anchorNode.nodeType === Node.TEXT_NODE ? (anchorOffset === 0 ? anchorNode : null) : anchorNode.childNodes[anchorOffset];
+  let top = null;
+  while (cur && cur !== rte.surface && (cur.nodeType === Node.TEXT_NODE || cur.matches?.(SPACE_OUT_OF))) {
+    if (cur.nodeType === Node.ELEMENT_NODE) top = cur;
+    if (cur.previousSibling) break;
+    cur = cur.parentNode;
+  }
+  if (!top || top.closest('code, .mb-label')) return false;
+  e.preventDefault();
+  // At the start of a line, or after another space, a plain space would not show.
+  const prev = top.previousSibling;
+  const shows = prev && prev.nodeType === Node.TEXT_NODE && /\S$/.test(prev.nodeValue);
+  const space = document.createTextNode(shows ? ' ' : '\u00a0');
+  top.before(space);
+  sel.collapse(space, 1);
+  rte.surface.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: e.data, bubbles: true }));
+  return true;
 }
 
 // Does the surface hold an emptied mark wrapper? (e.g. the user deleted all the
@@ -1081,6 +1119,7 @@ function attachSurfaceEvents(rte) {
     // shortcuts (Cmd+B etc. arrive as format* inputTypes and would otherwise
     // serialize back to markdown marks the toolbar doesn't offer).
     if (rte.allowed && e.inputType.startsWith('format') && !rte.allowed.has(FORMAT_INPUT_KEYS[e.inputType])) { e.preventDefault(); return; }
+    if (!isArmed(rte) && spaceBeforeMark(rte, e)) return;
     if (!isArmed(rte) || e.inputType !== 'insertText') return;
     const data = e.data;
     if (data == null || data === '') return;

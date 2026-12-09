@@ -248,4 +248,53 @@ test('locateOffset just past an icon followed by text lands at the start of that
   assert.deepEqual(locateOffset(root, 'go :lucide-x:'.length), { node: t, offset: 0 });
 });
 
+// White space at the edge of a mark is written outside its markers: the
+// published site (and the editor's own reader) takes `** a**` as plain text.
+test('a space typed at the start of bold is written before the markers', () => {
+  assert.equal(serialize(el('root', el('strong', txt(' Heatmap')), txt(' rest'))), ' **Heatmap** rest');
+  assert.equal(serialize(el('root', el('strong', txt(' Heatmap')))), ' **Heatmap**');
+});
+test('a space typed at the end of bold is written after the markers', () => {
+  assert.equal(serialize(el('root', el('strong', txt('Heatmap ')), txt('rest'))), '**Heatmap** rest');
+  assert.equal(serialize(el('root', el('em', txt(' a ')))), ' *a* ');
+});
+test('edge space comes out of nested marks, and inner space stays', () => {
+  assert.equal(serialize(el('root', el('strong', el('em', txt(' a'))))), ' ***a***');
+  assert.equal(serialize(el('root', el('strong', txt(' a b ')))), ' **a b** ');
+});
+test('a mark holding only white space is plain white space', () => {
+  assert.equal(serialize(el('root', txt('a'), el('strong', txt(' ')), txt('b'))), 'a b');
+});
+test('spaces inside code stay inside the backticks', () => {
+  assert.equal(serialize(el('root', el('code', txt(' a ')))), '` a `');
+});
+test('list item opening with a space inside bold', () => {
+  const root = el('root', el('ol', el('li', el('strong', txt(' Heatmap')), txt(' - x'))));
+  assert.equal(serialize(root), '1.  **Heatmap** - x');
+});
+test('caret after a leading space inside bold maps to after the opening markers', () => {
+  const t = txt(' Heatmap');
+  const root = el('root', el('strong', t));
+  assert.deepEqual(serializeWithSelection(root, sel(t, 1)), { value: ' **Heatmap**', selStart: 3, selEnd: 3 });
+  assert.deepEqual(serializeWithSelection(root, sel(t, 0)), { value: ' **Heatmap**', selStart: 0, selEnd: 0 });
+  assert.deepEqual(serializeWithSelection(root, sel(t, 8)), { value: ' **Heatmap**', selStart: 10, selEnd: 10 });
+});
+test('caret after a trailing space inside bold maps to after the closing markers', () => {
+  const t = txt('Heatmap ');
+  const root = el('root', el('strong', t));
+  assert.deepEqual(serializeWithSelection(root, sel(t, 8)), { value: '**Heatmap** ', selStart: 12, selEnd: 12 });
+  assert.deepEqual(serializeWithSelection(root, sel(t, 7)), { value: '**Heatmap** ', selStart: 9, selEnd: 9 });
+});
+test('caret in a nested mark with a leading space', () => {
+  const t = txt(' a');
+  const root = el('root', txt('x'), el('strong', el('em', t)));
+  assert.deepEqual(serializeWithSelection(root, sel(t, 1)), { value: 'x ***a***', selStart: 5, selEnd: 5 });
+  assert.deepEqual(serializeWithSelection(root, sel(t, 0)), { value: 'x ***a***', selStart: 1, selEnd: 1 });
+});
+test('text after a hoisted mark keeps its own offsets', () => {
+  const t = txt('rest');
+  const root = el('root', el('strong', txt(' a ')), t);
+  assert.deepEqual(serializeWithSelection(root, sel(t, 2)), { value: ' **a** rest', selStart: 9, selEnd: 9 });
+});
+
 console.log(`\n${passed} passed`);

@@ -32,8 +32,28 @@ const TAG_MARKER = {
 //                                          (0..childCount) of every element,
 //                                          so element-anchored selections map.
 // Returns the reconstructed markdown string.
+//
+// White space at the edge of a mark is written OUTSIDE its markers
+// (`<strong> a</strong>` is ` **a**`, never `** a**`): a marker beside white
+// space is not a marker to the published site or to this editor's own reader,
+// so a space typed at the start or end of bold text would otherwise turn the
+// whole run into literal asterisks at the next redraw. A text node holding such
+// a space no longer maps to the source in one straight run, so onText is given
+// a third argument, `remap`: the source offset of a place in the node is
+// `remap(srcStart + offsetInNode)`. (Right after a render no mark has a space
+// at its edge and `remap` changes nothing.) The hooks fire once the walk is
+// over, in document order.
 export function buildSource(root, onText, onBoundary) {
   let out = '';
+  // Each hoist swaps a run of white space with a marker beside it, which moves
+  // the places inside that run and no others: { from, to, by } shifts the
+  // offsets in [from, to) noted before the swap.
+  const rules = [];
+  const remap = (p) => { for (const r of rules) if (p >= r.from && p < r.to) p += r.by; return p; };
+  const calls = [];
+  const textHook = onText, boundaryHook = onBoundary;
+  if (textHook) onText = (node, start) => { calls.push(() => textHook(node, start, remap)); };
+  if (boundaryHook) onBoundary = (parent, idx, srcLen) => { calls.push(() => boundaryHook(parent, idx, remap(srcLen))); };
   // A <div>/<p> whose sole child is a <br> is the browser's empty-line shape:
   // the wrapper stands for the line, the <br> is only a caret placeholder and
   // must not add a second newline. (A bare root-level <br> is still a real line
@@ -74,7 +94,17 @@ export function buildSource(root, onText, onBoundary) {
           // delimiters: an empty <strong> must serialize to '' not '****', which
           // would corrupt the source and render literally. Happens when the user
           // deletes all the text inside a mark but the browser keeps the wrapper.
-          if (marker) { if (child.textContent) { out += marker; walk(child, inListItem, depth); out += marker; } else { walk(child, inListItem, depth); } }
+          // A mark holding nothing but white space is that white space: there
+          // is nothing for its markers to stand against. (Code keeps its spaces:
+          // the backtick has no such rule.)
+          if (marker) {
+            if (marker === '`' ? child.textContent : child.textContent.trim()) {
+              const open = out.length;
+              out += marker;
+              walk(child, inListItem, depth);
+              out = marker === '`' ? out + marker : closeMark(out, open, marker);
+            } else { walk(child, inListItem, depth); }
+          }
           else if (tag === 'a' && child.getAttribute('data-support') != null) {
             // A support-widget link is atomic: emit the canonical anchor from its text and
             // don't walk inside (any inner marks the browser added are dropped), so
@@ -155,7 +185,25 @@ export function buildSource(root, onText, onBoundary) {
       if (onBoundary) onBoundary(parent, k + 1, out.length);
     }
   };
+  // Close the mark opened at `open`, moving the white space at either edge of
+  // what it holds outside the markers.
+  const closeMark = (src, open, marker) => {
+    const m = marker.length;
+    const inner = src.slice(open + m);
+    if (!inner.trim()) return src + marker;
+    const lead = inner.length - inner.trimStart().length;
+    const trail = inner.length - inner.trimEnd().length;
+    if (lead) {
+      src = src.slice(0, open) + inner.slice(0, lead) + marker + inner.slice(lead);
+      rules.push({ from: open + m, to: open + m + lead, by: -m });
+    }
+    if (!trail) return src + marker;
+    const end = src.length;
+    rules.push({ from: end - trail + 1, to: end + 1, by: m });
+    return src.slice(0, end - trail) + marker + src.slice(end - trail);
+  };
   walk(root);
+  for (const call of calls) call();
   return out;
 }
 
@@ -169,9 +217,9 @@ export function serialize(root) { return buildSource(root); }
 // falls back to the end of the value.
 export function serializeWithSelection(root, selection) {
   let a = null, f = null;
-  const onText = (node, srcStart) => {
-    if (selection.anchorNode === node && node.nodeType === TEXT_NODE) a = srcStart + selection.anchorOffset;
-    if (selection.focusNode === node && node.nodeType === TEXT_NODE) f = srcStart + selection.focusOffset;
+  const onText = (node, srcStart, remap) => {
+    if (selection.anchorNode === node && node.nodeType === TEXT_NODE) a = remap(srcStart + selection.anchorOffset);
+    if (selection.focusNode === node && node.nodeType === TEXT_NODE) f = remap(srcStart + selection.focusOffset);
   };
   const onBoundary = (parent, idx, srcLen) => {
     if (selection.anchorNode === parent && parent.nodeType !== TEXT_NODE && selection.anchorOffset === idx) a = srcLen;
