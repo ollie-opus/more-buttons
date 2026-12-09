@@ -7,11 +7,25 @@ import assert from 'node:assert/strict';
 globalThis.window = {
   sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
 };
-const { shouldDropAttribute, bakePaintDecision, ensureViewBox, svgTextToDataUrl } =
+const { shouldDropAttribute, bakePaintDecision, ensureViewBox, svgTextToDataUrl, fragmentRefs } =
   await import('../scripts/svgExtract.js');
 
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('  ok -', name); }
+
+// ── fragmentRefs ─────────────────────────────────────────────────────────────
+
+test('url(#id) references are found, quoted or not', () => {
+  assert.deepEqual(fragmentRefs('url(#cadence-30b9-hatch)'), ['cadence-30b9-hatch']);
+  assert.deepEqual(fragmentRefs('url("#a") rgb(0, 0, 0)'), ['a']);
+  assert.deepEqual(fragmentRefs("fill: url('#a'); mask: url(#b); stroke: url(#a)"), ['a', 'b']);
+});
+
+test('plain colours and other documents are not references', () => {
+  assert.deepEqual(fragmentRefs('rgb(0, 0, 0)'), []);
+  assert.deepEqual(fragmentRefs('url(sprite.svg#a)'), []);
+  assert.deepEqual(fragmentRefs(null), []);
+});
 
 // ── shouldDropAttribute ──────────────────────────────────────────────────────
 

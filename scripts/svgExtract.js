@@ -93,6 +93,18 @@ export function svgTextToDataUrl(text) {
   return 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(text)));
 }
 
+/**
+ * Ids of the same-document resources a paint/attribute value points at:
+ * `url(#hatch)`, `url("#a")`. Other documents' urls are ignored.
+ */
+export function fragmentRefs(value) {
+  const ids = [];
+  for (const m of String(value ?? '').matchAll(/url\(\s*(["']?)#([^"')\s]+)\1\s*\)/g)) {
+    if (!ids.includes(m[2])) ids.push(m[2]);
+  }
+  return ids;
+}
+
 // ── DOM serialization ────────────────────────────────────────────────────────
 
 // Paint properties that CSS can set out from under the markup. Initials are
@@ -114,19 +126,26 @@ function externalHref(el) {
 }
 
 /**
- * Serialize the picked <svg> under whatever theme is currently emulated.
- * Computed styles are read off the ORIGINAL rendered tree (a detached clone
- * computes nothing), then applied to a clone walked in the same
- * querySelectorAll order.
+ * Copy one subtree out of the page: computed styles are read off the ORIGINAL
+ * rendered tree (a detached clone computes nothing), then applied to a clone
+ * walked in the same querySelectorAll order.
+ *
+ * `forceRoot` is for a definition lifted from elsewhere on the page (a
+ * pattern, gradient, clip path…). Its inherited paint came from ancestors the
+ * saved file won't have, so the root's values are baked whatever they are.
+ *
+ * `refs.onRef(id)` is told about every `url(#id)` / `href="#id"` the copy
+ * depends on; `refs.onUse(id)` about every <use> target, returning false when
+ * the target doesn't exist (the <use> is then dropped).
  */
-export function serializeSvgElement(svg) {
-  const win = svg.ownerDocument.defaultView;
-  const rootColor = win.getComputedStyle(svg).color;
+function cleanCopy(root, { forceRoot = false, refs }) {
+  const win = root.ownerDocument.defaultView;
 
   // Pass 1 — original tree: record per-element bake decisions while the
   // page's CSS is still in effect.
-  const originals = [svg, ...svg.querySelectorAll('*')];
-  const decisions = originals.map(el => {
+  const originals = [root, ...root.querySelectorAll('*')];
+  const decisions = originals.map((el, i) => {
+    const forced = forceRoot && i === 0;
     const cs = win.getComputedStyle(el);
     const parentCs = el.parentElement ? win.getComputedStyle(el.parentElement) : null;
     const bakes = [];
@@ -134,8 +153,8 @@ export function serializeSvgElement(svg) {
       const value = bakePaintDecision({
         attrValue: el.getAttribute(name),
         computed: cs.getPropertyValue(name),
-        parentComputed: (inherited && parentCs) ? parentCs.getPropertyValue(name) : initial,
-        initial,
+        parentComputed: forced ? null : (inherited && parentCs) ? parentCs.getPropertyValue(name) : initial,
+        initial: forced ? null : initial,
       });
       if (value != null) bakes.push([name, value]);
     }
@@ -143,9 +162,8 @@ export function serializeSvgElement(svg) {
   });
 
   // Pass 2 — clone: strip, sanitise, bake. Same element order as pass 1.
-  const clone = svg.cloneNode(true);
+  const clone = root.cloneNode(true);
   const cloned = [clone, ...clone.querySelectorAll('*')];
-  let spriteDefs = null;
   cloned.forEach((el, i) => {
     const tag = el.tagName.toLowerCase();
 
@@ -154,27 +172,65 @@ export function serializeSvgElement(svg) {
 
     if (tag === 'use' || tag === 'image') {
       if (externalHref(el)) { el.remove(); return; } // cross-file ref: unresolvable offline
-      if (tag === 'use') {
-        const id = (el.getAttribute('href') ?? el.getAttribute('xlink:href') ?? '').slice(1);
-        const target = id ? svg.ownerDocument.getElementById(id) : null;
-        if (!target) { el.remove(); return; }
-        // Document-level sprite (<symbol> outside the picked svg): carry the
-        // definition along so the reference still resolves in the saved file.
-        if (!svg.contains(target)) {
-          spriteDefs ??= svg.ownerDocument.createElementNS(SVG_NS, 'defs');
-          if (!spriteDefs.querySelector(`#${CSS.escape(id)}`)) {
-            spriteDefs.appendChild(target.cloneNode(true));
-          }
-        }
-      }
+    }
+    const localHref = (el.getAttribute('href') ?? el.getAttribute('xlink:href') ?? '');
+    if (tag === 'use') {
+      if (!refs.onUse(localHref.slice(1))) { el.remove(); return; }
+    } else if (localHref.startsWith('#')) {
+      refs.onRef(localHref.slice(1)); // gradient/pattern template, textPath…
     }
 
     for (const attr of [...el.attributes]) {
       if (shouldDropAttribute(attr.name)) el.removeAttribute(attr.name);
+      else fragmentRefs(attr.value).forEach(refs.onRef);
     }
-    for (const [name, value] of decisions[i] ?? []) el.setAttribute(name, value);
+    for (const [name, value] of decisions[i] ?? []) {
+      el.setAttribute(name, value);
+      fragmentRefs(value).forEach(refs.onRef);
+    }
   });
-  if (spriteDefs) clone.insertBefore(spriteDefs, clone.firstChild);
+  return clone;
+}
+
+/**
+ * Serialize the picked <svg> under whatever theme is currently emulated.
+ *
+ * Anything the svg points at that lives OUTSIDE it — a sprite <symbol>, or a
+ * pattern / gradient / clip path / mask / filter shared from another svg on
+ * the page (fill="url(#hatch)") — is carried along in a <defs>, followed
+ * through its own references. Without it the reference dangles in the saved
+ * file and the shape paints nothing.
+ */
+export function serializeSvgElement(svg) {
+  const doc = svg.ownerDocument;
+  const win = doc.defaultView;
+  const rootColor = win.getComputedStyle(svg).color;
+
+  const defs = doc.createElementNS(SVG_NS, 'defs');
+  const carried = [svg]; // original subtrees the saved file already holds
+  const queue = [];      // outside definitions still to copy
+  const outside = id => {
+    const target = id ? doc.getElementById(id) : null;
+    return target && !carried.some(o => o.contains(target)) ? target : null;
+  };
+  const refs = {
+    onRef(id) {
+      const target = outside(id);
+      if (target) { carried.push(target); queue.push(target); }
+    },
+    // A <use> instance inherits its paint from the <use>, not from where the
+    // symbol sits, so a sprite is carried as it stands, never baked.
+    onUse(id) {
+      if (!id || !doc.getElementById(id)) return false;
+      const target = outside(id);
+      if (target) { carried.push(target); defs.appendChild(target.cloneNode(true)); }
+      return true;
+    },
+  };
+
+  const clone = cleanCopy(svg, { refs });
+  while (queue.length) defs.appendChild(cleanCopy(queue.shift(), { forceRoot: true, refs }));
+  if (defs.firstChild) clone.insertBefore(defs, clone.firstChild);
 
   // Root colour: resolves every surviving currentColor (fill/stroke) to the
   // ink the page actually showed under the emulated theme. Both the
