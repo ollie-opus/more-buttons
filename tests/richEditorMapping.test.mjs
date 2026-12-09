@@ -297,4 +297,36 @@ test('text after a hoisted mark keeps its own offsets', () => {
   assert.deepEqual(serializeWithSelection(root, sel(t, 2)), { value: ' **a** rest', selStart: 9, selEnd: 9 });
 });
 
+// --- Blocks mode (the in-page surface: one element per block) ---
+const blocksRoot = (...kids) => { const r = el('root', ...kids); r.setAttribute('data-mb-blocks', ''); return r; };
+test('blocks mode: paragraphs and lists are a blank line apart', () => {
+  const root = blocksRoot(el('p', txt('one')), el('ul', el('li', txt('a')), el('li', txt('b'), el('ul', el('li', txt('c'))))), el('p', txt('two')));
+  assert.equal(serialize(root), 'one\n\n- a\n- b\n    - c\n\ntwo');
+});
+test('blocks mode: an empty <p> is an empty block, a closing <br> is nothing', () => {
+  assert.equal(serialize(blocksRoot(el('p', txt('a')), el('p', el('br')), el('p', txt('b')))), 'a\n\n\n\nb');
+  assert.equal(serialize(blocksRoot(el('p', el('br')), el('p', txt('b')))), '\n\nb');
+  assert.equal(serialize(blocksRoot(el('p', txt('a'), el('br')))), 'a');
+  assert.equal(serialize(blocksRoot(el('br'))), '');
+});
+test('blocks mode: a fence paragraph keeps its lines', () => {
+  assert.equal(serialize(blocksRoot(el('p', txt('```'), el('br'), txt('x'), el('br'), txt('```')))), '```\nx\n```');
+});
+test('blocks mode: loose text at the root is a paragraph of its own', () => {
+  assert.equal(serialize(blocksRoot(txt('typed'), el('p', txt('b')))), 'typed\n\nb');
+  assert.equal(serialize(blocksRoot(el('p', txt('a')), txt('x'), el('strong', txt('y')), el('div', txt('c')))), 'a\n\nx**y**\n\nc');
+});
+test('a list straight inside a list is read as nested under the item above', () => {
+  const root = el('root', el('ul', el('li', txt('a')), el('ul', el('li', txt('b'))), el('li', txt('c'))));
+  assert.equal(serialize(root), '- a\n    - b\n- c');
+});
+test('locateOffset: an offset in an empty paragraph or item lands inside it', () => {
+  const empty = el('p', el('br'));
+  const root = blocksRoot(el('p', txt('a')), empty, el('p', txt('b')));
+  assert.deepEqual(locateOffset(root, 3), { node: empty, offset: 0 });
+  const li = el('li', el('br'));
+  const list = el('root', el('ul', el('li', txt('a')), li, el('li', txt('c'))));
+  assert.deepEqual(locateOffset(list, 6), { node: li, offset: 0 });
+});
+
 console.log(`\n${passed} passed`);

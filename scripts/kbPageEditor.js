@@ -119,6 +119,7 @@ import { writeGuideDraft, publishGuideFiles, discardGuideDraftFiles, deleteGuide
 import { watchIconSpans, getLucideSvgMarkup, lucideSvg, wrapLucideBody } from './lucideIcons.js';
 import { slackPost, SLACK_ICON_BODY } from './kbSlackPost.js';
 import { attachRichSurface, paintInlineAtoms } from './richTextEditor.js';
+import { withoutEmptyParagraphs } from './richBlocks.js';
 import { resolveMenuPlacement } from './insertMenu.js';
 import { componentsMarkdown, uuidOfComponent, stripUUIDSpans } from './components.js';
 import { ADMONITION_TYPE_LABELS, splitTitleMeta, joinTitleMeta, generateUUID } from './admonitions.js';
@@ -2467,6 +2468,9 @@ function pointedUpdateTarget() {
 }
 
 function onPaste(e) {
+  // Text being typed took the paste itself (and may have redrawn, which leaves
+  // the event's target out of the page, where it no longer reads as a field).
+  if (e.defaultPrevented) return;
   if (!state || state.liveView || state.markdownView || state.sliding) return;
   if (inField(e.target) || state.panel || document.querySelector('.mb-editlog-popup, .mb-kb-pastepop, .mb-kb-pickpop')) return;
   const text = e.clipboardData?.getData('text/plain') ?? '';
@@ -4226,8 +4230,9 @@ function pieceFor(el) {
       mode: 'rich',
       value: (block?.txt?.body ?? '').trim(),
       placeholder: 'Click / to insert',
-      commit: v => typeOp(OPS.putText(uuid, v.trim(), container, at)),
-      html: v => renderTextHtml(v.trim(), { assetUrl }),
+      // (An empty paragraph left while typing is not kept.)
+      commit: v => typeOp(OPS.putText(uuid, withoutEmptyParagraphs(v).trim(), container, at)),
+      html: v => renderTextHtml(withoutEmptyParagraphs(v).trim(), { assetUrl }),
       done: (fresh, v) => fresh.classList.toggle('--empty', !v.trim()),
       // A place that now holds a block, or a block emptied away: the page is
       // drawn again so what stands there is what the draft holds.
@@ -5754,10 +5759,20 @@ function onArticleMouseDown(e) {
     if (state?.active?.el !== el) return;
     const sel = window.getSelection();
     if (pressed && caretIntoPill(el, pressed)) return;
-    if (sel?.anchorNode && el.contains(sel.anchorNode) && document.activeElement === el) return;
-    el.focus({ preventScroll: true });
     const range = document.caretRangeFromPoint?.(clientX, clientY);
-    if (range && el.contains(range.startContainer)) { sel.removeAllRanges(); sel.addRange(range); }
+    const there = range && el.contains(range.startContainer);
+    if (sel?.anchorNode && el.contains(sel.anchorNode) && document.activeElement === el) {
+      // The text pressed on was replaced by the redraw, so the browser's own
+      // caret went to the start of the block: it belongs where the press was
+      // (the text is drawn as it stood, so that is the same place).
+      if (there && sel.isCollapsed && (sel.anchorNode !== range.startContainer || sel.anchorOffset !== range.startOffset)) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      return;
+    }
+    el.focus({ preventScroll: true });
+    if (there) { sel.removeAllRanges(); sel.addRange(range); }
     else caretToEnd(el);
   }, 0);
 }

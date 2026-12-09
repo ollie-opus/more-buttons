@@ -4,6 +4,7 @@ import { attachLabelEditing } from './labelPills.js';
 import { attachIconMenu } from './iconPills.js';
 import { attachLinkMenu } from './linkPills.js';
 import { serialize, serializeWithSelection, placeCaret } from './richEditorMapping.js';
+import { renderBlocksHtml, canonBlocks, enterAt, backspaceAt, deleteAt, deleteRange, typeOver, pasteAt, copySlice, htmlToMarkdown, htmlHasStructure } from './richBlocks.js';
 import { attachIconPicker, getLucideSvgMarkup, loadLucideNames, paintIcons } from './iconPicker.js';
 import { renderTree, applySearch } from './kbTree.js';
 import { loadInternalNav, buildInternalTreeNodes, resolveInternalHref, isInternalHrefShape } from './internalPages.js';
@@ -167,7 +168,12 @@ export function upgradeTextarea(textarea, opts = {}) {
  */
 export function attachRichSurface(surface, { value = '', placeholder = '', inline = false, buttons = null } = {}) {
   const textarea = document.createElement('textarea');
-  textarea.value = value;
+  // Multi-line text is edited as the page draws it: a <p> per paragraph, real
+  // lists, and the keys that change that structure worked out on the markdown
+  // (richBlocks.js). The surface says so itself, for everything that reads it.
+  const blocks = !inline;
+  textarea.value = blocks ? canonBlocks(value).value : value;
+  if (blocks) surface.setAttribute('data-mb-blocks', '');
 
   surface.contentEditable = 'true';
   surface.setAttribute('role', 'textbox');
@@ -187,7 +193,7 @@ export function attachRichSurface(surface, { value = '', placeholder = '', inlin
   const rte = {
     textarea, surface, toolbar, btnGroup: toolbar,
     richTab: makeTab('Rich', true), mdTab: makeTab('Markdown', false), // never mounted
-    buttons: [], mode: 'rich', inline,
+    buttons: [], mode: 'rich', inline, blocks,
     allowed: Array.isArray(buttons) && buttons.length ? new Set(buttons) : null,
     // Insert-only buttons: offered by the slash menu, not the selection bar.
     skip: new Set(FLOAT_BAR_SKIPS),
@@ -216,6 +222,7 @@ export function attachRichSurface(surface, { value = '', placeholder = '', inlin
     rte.cleanups.length = 0;
     rte.buttons.length = 0;
     host.remove();
+    surface.removeAttribute('data-mb-blocks');
   };
   return rte;
 }
@@ -634,8 +641,18 @@ export function paintInlineAtoms(root) {
 // replaces surface.innerHTML goes through here so label pills and icons get
 // painted after each render (renderDocHtml emits class-only / empty spans).
 function setSurfaceHtml(rte, value) {
-  rte.surface.innerHTML = renderDocHtml(value);
+  rte.surface.innerHTML = rte.blocks ? renderBlocksHtml(value) : renderDocHtml(value);
   paintInlineAtoms(rte.surface);
+}
+
+// Blocks mode: is the surface still one clean element per block? The browser's
+// own editing can leave text or a <div> at the root, a styled <span> where two
+// lines were joined, a list straight inside a list. The reader copes with all
+// of it; the surface is then drawn again from what was read.
+const BLOCK_JUNK = ':scope > :not(p, ul, ol), div, font, span[style]:not(.mb-label, .mb-icon), li p, p p, ul > ul, ul > ol, ol > ul, ol > ol';
+function blocksAreClean(surface) {
+  for (const n of surface.childNodes) if (n.nodeType !== Node.ELEMENT_NODE) return false;
+  return !surface.querySelector(BLOCK_JUNK);
 }
 
 export function renderSurface(rte) {
@@ -708,6 +725,18 @@ function syncFromSurface(rte) {
     rte.textarea.dispatchEvent(new Event('input', { bubbles: true }));
     return;
   }
+  if (rte.blocks && !rte.composing && !blocksAreClean(rte.surface)) {
+    const sel = window.getSelection();
+    const inside = sel && sel.rangeCount && rte.surface.contains(sel.anchorNode);
+    const read = inside ? serializeWithSelection(rte.surface, sel) : { value, selStart: 0, selEnd: 0 };
+    const c = canonBlocks(read.value, [read.selStart, read.selEnd]);
+    value = c.value;
+    rte.textarea.value = value;
+    setSurfaceHtml(rte, value);
+    if (inside) placeCaret(rte.surface, c.offsets[0], c.offsets[1]);
+    rte.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
   rte.textarea.value = value;
   // If the edit left an empty mark wrapper, the DOM is non-canonical: serialize
   // already drops the empty mark from the value, but the wrapper still holds the
@@ -736,6 +765,12 @@ function currentSelection(rte) {
 
 // Write a transformed value back, restoring selection appropriately per mode.
 function applyResult(rte, res) {
+  if (rte.blocks && rte.mode !== 'markdown') {
+    // Whatever made the value, the surface is drawn from its canonical form
+    // (blocks a blank line apart, lists renumbered), the selection carried over.
+    const c = canonBlocks(res.value, [res.selStart, res.selEnd]);
+    res = { value: c.value, selStart: c.offsets[0], selEnd: c.offsets[1] };
+  }
   rte.textarea.value = res.value;
   if (rte.mode === 'markdown') {
     rte.textarea.focus();
@@ -1097,8 +1132,44 @@ export function setRteDisabled(textarea, disabled, opts = {}) {
   }
 }
 
+// Blocks mode: the edits that change the block structure are made on the
+// markdown (richBlocks.js) and the surface drawn again; an edit inside one line
+// stays the browser's. True when the input was taken over.
+function blockInput(rte, e) {
+  if (e.isComposing || rte.composing || rte.disabled) return false;
+  const t = e.inputType;
+  // Text dragged about inside the surface would be moved by the browser, block
+  // structure and all.
+  if (t === 'deleteByDrag' || t === 'insertFromDrop') { e.preventDefault(); return true; }
+  const enter = t === 'insertParagraph' || t === 'insertLineBreak';
+  const del = t.startsWith('delete');
+  const typed = t === 'insertText' || t === 'insertReplacementText';
+  if (!enter && !del && !typed) return false;
+  const dom = window.getSelection();
+  if (!dom || !dom.rangeCount || !rte.surface.contains(dom.anchorNode)) return false;
+  if (typed && dom.isCollapsed) return false;
+  const { value, selStart, selEnd } = currentSelection(rte);
+  const collapsed = selStart === selEnd;
+  let res = null;
+  if (enter) res = enterAt(value, selStart, selEnd);
+  else if (del && collapsed) res = t.endsWith('Backward') ? backspaceAt(value, selStart) : t.endsWith('Forward') ? deleteAt(value, selStart) : null;
+  else if (del) res = deleteRange(value, selStart, selEnd);
+  else if (typed && !collapsed) {
+    const data = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+    res = isArmed(rte) ? null : typeOver(value, selStart, selEnd, data);
+  }
+  if (!res) return false;
+  e.preventDefault();
+  if (res.noop) return true;
+  clearArmed(rte);
+  applyResult(rte, res);
+  return true;
+}
+
 function attachSurfaceEvents(rte) {
   const { surface } = rte;
+  surface.addEventListener('compositionstart', () => { rte.composing = true; });
+  surface.addEventListener('compositionend', () => { rte.composing = false; });
 
   // Armed formatting consumes the next typed character(s): apply the armed marks
   // at the source level (wrapping for arm-on, escaping the enclosing mark for
@@ -1119,6 +1190,7 @@ function attachSurfaceEvents(rte) {
     // shortcuts (Cmd+B etc. arrive as format* inputTypes and would otherwise
     // serialize back to markdown marks the toolbar doesn't offer).
     if (rte.allowed && e.inputType.startsWith('format') && !rte.allowed.has(FORMAT_INPUT_KEYS[e.inputType])) { e.preventDefault(); return; }
+    if (rte.blocks && blockInput(rte, e)) return;
     if (!isArmed(rte) && spaceBeforeMark(rte, e)) return;
     if (!isArmed(rte) || e.inputType !== 'insertText') return;
     const data = e.data;
@@ -1168,6 +1240,19 @@ function attachSurfaceEvents(rte) {
     let text = (e.clipboardData || window.clipboardData).getData('text/plain');
     if (rte.inline) text = collapseNewlines(text);
     const { value, selStart, selEnd } = currentSelection(rte);
+    if (rte.blocks) {
+      // A list, bold or a link copied from somewhere else comes as HTML; what
+      // was copied from a surface like this one is its markdown already.
+      const html = e.clipboardData?.getData('text/html') || '';
+      if (html && !html.includes('data-mb-src') && htmlHasStructure(html)) {
+        text = htmlToMarkdown(new DOMParser().parseFromString(html, 'text/html').body) || text;
+      }
+      if (!isArmed(rte) || /\n/.test(text.trim())) {
+        clearArmed(rte);
+        applyResult(rte, pasteAt(value, selStart, selEnd, text));
+        return;
+      }
+    }
     if (isArmed(rte)) {
       applyResult(rte, armedInsertion(rte, value, selStart, text));
       clearArmed(rte);
@@ -1267,6 +1352,21 @@ function attachSurfaceEvents(rte) {
   // source, so the shortcode lands as the icon again. A selection without
   // icons is left to the browser.
   const onCopy = e => {
+    if (rte.blocks && e.clipboardData) {
+      // The markdown itself goes on the clipboard (list markers, marks, icon
+      // shortcodes), so a paste into a surface like this one brings it all
+      // back; the HTML is for everything else.
+      const range = surfaceRange(surface);
+      if (!range) return false;
+      const { value, selStart, selEnd } = currentSelection(rte);
+      const box = document.createElement('div');
+      box.setAttribute('data-mb-src', '1');
+      box.appendChild(range.cloneContents());
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', copySlice(value, selStart, selEnd));
+      e.clipboardData.setData('text/html', box.outerHTML);
+      return true;
+    }
     const data = iconSelectionClipboard(surface);
     if (!data || !e.clipboardData) return false;
     e.preventDefault();

@@ -65,14 +65,40 @@ export function buildSource(root, onText, onBoundary) {
     node.firstChild.tagName.toLowerCase() === 'br';
   // `depth` is the current list-nesting level: each <li> emits 4 spaces per level
   // before its prefix, and a nested <ul>/<ol> inside an <li> recurses at depth+1.
+  // Blocks mode (the surface says so itself: `data-mb-blocks`, set by
+  // attachRichSurface): the root holds one element per block (<p>, <ul>, <ol>;
+  // richBlocks.js draws them) and blocks are a blank line apart, an empty <p>
+  // being an empty block. Anything else found at the root (text the browser
+  // put there) is read as a paragraph of its own.
+  const blocksMode = !!root.getAttribute && root.getAttribute('data-mb-blocks') != null;
+  const tagOf = (node) => (node && node.nodeType === ELEMENT_NODE ? node.tagName.toLowerCase() : '');
+  const isList = (node) => tagOf(node) === 'ul' || tagOf(node) === 'ol';
   const walk = (parent, inListItem = false, depth = 0) => {
     const kids = parent.childNodes;
+    const atRoot = blocksMode && parent === root;
+    let blockCount = 0;   // blocks emitted so far (root, blocks mode)
+    let implicit = false; // inside a run of loose root nodes read as one paragraph
+    let listCount = 0;    // items / lists emitted so far in this <ul>/<ol>
     // True while the previous sibling was a top-level list: markdown needs a
     // blank line after a list, or the next line lazily continues the last item.
     let prevWasList = false;
     if (onBoundary) onBoundary(parent, 0, out.length);
     for (let k = 0; k < kids.length; k++) {
       const child = kids[k];
+      if (atRoot) {
+        const ctag = tagOf(child);
+        if (ctag === 'p' || ctag === 'div' || ctag === 'ul' || ctag === 'ol') {
+          if (blockCount++) out += '\n\n';
+          implicit = false;
+          walk(child, false, 0);
+          if (onBoundary) onBoundary(parent, k + 1, out.length);
+          continue;
+        }
+        // A bare <br> at the root is what the browser leaves in an emptied surface.
+        const nothing = ctag === 'br' || (child.nodeType === TEXT_NODE && !child.nodeValue) || (child.nodeType !== TEXT_NODE && child.nodeType !== ELEMENT_NODE);
+        if (nothing) { if (onBoundary) onBoundary(parent, k + 1, out.length); continue; }
+        if (!implicit) { if (blockCount++) out += '\n\n'; implicit = true; }
+      }
       if (child.nodeType === TEXT_NODE) {
         if (child.nodeValue) {
           if (prevWasList) { out += '\n\n'; prevWasList = false; }
@@ -87,7 +113,8 @@ export function buildSource(root, onText, onBoundary) {
           // soft break we can't represent on a single item line — emit nothing.
           // An empty-line wrapper's placeholder <br> is silent too: its parent
           // <div>/<p> already contributed the newline.
-          if (!inListItem && !isEmptyLine(parent)) out += '\n';
+          // In blocks mode a paragraph's closing <br> is the browser's too.
+          if (!inListItem && !isEmptyLine(parent) && !(blocksMode && k === kids.length - 1)) out += '\n';
         } else {
           const marker = TAG_MARKER[tag];
           // Drop an emptied mark element (no text inside) rather than emit bare
@@ -154,7 +181,10 @@ export function buildSource(root, onText, onBoundary) {
           else if (tag === 'ul' || tag === 'ol') {
             // A nested list lives inside an <li>: open it with a newline and step
             // one level deeper. A top-level list keeps the current depth.
+            // A list standing straight inside a list (the browser's own
+            // outdent can leave one) is read as nested under the item above it.
             if (inListItem) { out += '\n'; walk(child, false, depth + 1); }
+            else if (isList(parent)) { if (listCount++) out += '\n'; walk(child, false, depth + 1); }
             else { walk(child, false, depth); }
           }
           else if (tag === 'li') {
@@ -168,9 +198,9 @@ export function buildSource(root, onText, onBoundary) {
             }
             const idx = siblings.indexOf(child);
             const ordered = parent.tagName.toLowerCase() === 'ol';
+            if (listCount++) out += '\n';
             out += '    '.repeat(depth) + (ordered ? `${idx + 1}. ` : '- ');
             walk(child, true, depth);
-            if (idx < siblings.length - 1) out += '\n';
           }
           else if (tag === 'div' || tag === 'p') {
             // After a list a paragraph needs a blank line, not just a newline —
@@ -243,6 +273,16 @@ export function locateOffset(root, target) {
   buildSource(root,
     (node, start) => texts.push({ node, start, len: node.nodeValue.length }),
     (parent, idx, srcLen) => bounds.push({ parent, idx, srcLen }));
+  // A block with no text in it (an empty paragraph or list item, or one that
+  // holds only an icon) has no text node to stand in: when the offset is in no
+  // text node's own run, a place inside such a block that maps to it is taken.
+  if (!texts.some(t => target >= t.start && target <= t.start + t.len)) {
+    const hollow = bounds.find(b => b.srcLen === target && b.parent !== root
+      && (b.parent.tagName === 'P' || b.parent.tagName === 'LI' || b.parent.tagName === 'DIV')
+      // (An item's nested list is not its own text.)
+      && ![...b.parent.childNodes].some(c => c.textContent && !(c.nodeType === ELEMENT_NODE && (c.tagName === 'UL' || c.tagName === 'OL'))));
+    if (hollow) return { node: hollow.parent, offset: hollow.idx };
+  }
   for (const t of texts) {
     if (target <= t.start + t.len) {
       return { node: t.node, offset: Math.max(0, Math.min(target - t.start, t.len)) };

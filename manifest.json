@@ -53,6 +53,7 @@
         "scripts/richTextEditor.js",
         "scripts/aiReword.js",
         "scripts/richEditorMapping.js",
+        "scripts/richBlocks.js",
         "scripts/dockLayout.js",
         "scripts/pageNavigation.js",
         "scripts/pageDock.js",
