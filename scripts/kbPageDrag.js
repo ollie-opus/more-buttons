@@ -326,6 +326,24 @@ export function blockTarget(article, x, y, source, kinds, others = [], beside = 
 }
 
 /**
+ * The cell of a data table under the pointer that a dragged capture or image
+ * can go into: one with nothing in it, or one that holds a capture or an image
+ * already (which is then replaced). A cell with words in it takes nothing: a
+ * cell is text or media, never both. No line is drawn for it; the cell itself
+ * is lit (`cellEl`, by followDrag).
+ *
+ * @returns {null | { tableCell: {uuid: string, row: number, col: number}, cellEl: HTMLElement }}
+ */
+export function tableCellTarget(article, x, y) {
+  const under = document.elementFromPoint(x, y);
+  const el = under instanceof Element && article.contains(under) ? under.closest('[data-mb-edit="cell"], [data-mb-media-cell]') : null;
+  if (!el) return null;
+  const media = el.dataset.mbMediaCell;
+  if (!media && (el.textContent.trim() || el.querySelector('img, svg'))) return null;
+  return { tableCell: { uuid: media ?? el.dataset.mbUuid, row: Number(el.dataset.mbRow), col: Number(el.dataset.mbCol) }, cellEl: el };
+}
+
+/**
  * Where a dragged section would land with the pointer at height `y`, or null.
  * `at` is its place among the sections of `parentUuid` (null: the top level).
  *
@@ -671,7 +689,7 @@ export function carryTab(label, press, pieces) {
  * @param {{
  *   els: () => Element[],              what is being moved (dimmed while dragged)
  *   view: () => {top: number, bottom: number},   the part of the window the page shows in
- *   targetAt: (x: number, y: number) => null | {line: {left: number, width: number, y: number}},
+ *   targetAt: (x: number, y: number) => null | {line?: {left: number, width: number, y: number}, cellEl?: HTMLElement},
  *   handle: Element,                   takes the pointer once the press is a drag, and not before (a press
  *                                      let go where it began stays a click: a tab label's, a selection's)
  *   over?: (target: object|null) => void,   what the pointer is over, after each look
@@ -694,10 +712,19 @@ export function followDrag(press, opts) {
   let line = null;
   let dimmed = [];
   let carried = null;
+  let lit = null;
+  // A table cell that would take what is dragged is lit, in place of a line.
+  const light = el => {
+    if (lit === el) return;
+    lit?.classList.remove('mb-kb-cellover');
+    lit = el;
+    lit?.classList.add('mb-kb-cellover');
+  };
 
   const paint = () => {
     carried?.move(pointer.x, pointer.y);
     target = opts.targetAt(pointer.x, pointer.y);
+    light(target?.cellEl ?? null);
     opts.over?.(target);
     // A target may have no line of its own (the Delete area of a tab row).
     const at = target?.line;
@@ -752,6 +779,7 @@ export function followDrag(press, opts) {
     document.documentElement.classList.remove('mb-kb-dragging');
     dimmed.forEach(el => el.classList.remove('mb-kb-dragged'));
     line?.remove();
+    light(null);
     carried?.end(!!landed);
     carried = null;
     if (landed) opts.drop(landed);

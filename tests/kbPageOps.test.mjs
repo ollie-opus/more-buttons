@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { parseCellMedia } from '../scripts/dataTables.js';
 import {
-  OPS, TABLE, CODE, applyOps, dropEmptyText, commitForOps, findComponent, findOwner, readContainer, walkPage,
-  newComponent, newTab, newCell, mediaComponent, mediaFiles, parsePastedPage, readPageSettings,
+  OPS, TABLE, TABLE_CELL, tableCellId, parseTableCellId, writeContainer, CODE, applyOps, dropEmptyText, commitForOps, findComponent, findOwner, readContainer, walkPage,
+  newComponent, newTab, newCell, mediaComponent, mediaFiles, mediaKindOf, swapMedia, parsePastedPage, readPageSettings,
 } from '../scripts/kbPageOps.js';
 import { TEXT_KIND, renderGuidePage } from '../scripts/kbPageRender.js';
 import { readSectionDescription, buildSectionTree } from '../scripts/sections.js';
@@ -313,6 +314,38 @@ test('code block: code, options and annotations stay bound to their markers', ()
   out = run(out, edit(c => CODE.setLanguage(c, 'js')));
   cb = findComponent(out, 'code').component.cb;
   assert.equal(cb.code, 'print(1)\nprint(2) // (1)!', 'a new language writes its own comments');
+});
+
+test('a library pick is a video by its file, a capture as a pair, else an image', () => {
+  assert.equal(mediaKindOf({ light: 'docs/assets/media/occ-captures/x-light-mode.png', dark: 'docs/assets/media/occ-captures/x-dark-mode.png' }), 'capture');
+  assert.equal(mediaKindOf({ light: 'docs/assets/media/occ-captures/x-light-mode.png', dark: '', single: '' }), 'capture');
+  assert.equal(mediaKindOf({ single: 'docs/assets/media/buttons/save.svg' }), 'image');
+  assert.equal(mediaKindOf({ single: 'docs/assets/media/videos/demo.MP4' }), 'video');
+  assert.equal(mediaKindOf({ light: 'docs/assets/media/videos/a-light-mode.webm', dark: 'docs/assets/media/videos/a-dark-mode.webm' }), 'video');
+  assert.equal(mediaKindOf({ light: '', dark: 'docs/assets/media/x-dark-mode.png', single: '' }), null);
+  assert.equal(mediaKindOf(null), null);
+});
+
+test('every kind of media from the library starts as the Auto preset', () => {
+  const img = mediaComponent('image', { single: 'docs/assets/media/buttons/save.svg' }).img;
+  const vid = mediaComponent('video', { single: 'docs/assets/media/videos/demo.mp4' }).vid;
+  for (const m of [img, vid]) assert.deepEqual([m.dimMode, m.dimValue, m.rounded], ['none', null, true]);
+});
+
+test('other media chosen for a piece keeps its identity, size and corners, whatever kind the file is', () => {
+  const cap = { kind: 'capture', cap: { uuid: 'U', lightFilename: 'media/a-light-mode.png', darkFilename: 'media/a-dark-mode.png', dimMode: 'width', dimValue: 300, rounded: true, inversed: true } };
+  const same = swapMedia(structuredClone(cap), 'capture', { light: 'docs/assets/media/b-light-mode.png' });
+  assert.deepEqual(same.cap, { ...cap.cap, lightFilename: 'media/b-light-mode.png', darkFilename: 'media/b-dark-mode.png' });
+  const vid = swapMedia(structuredClone(cap), 'video', { single: 'docs/assets/media/videos/demo.mp4' });
+  assert.equal(vid.kind, 'video');
+  assert.equal(vid.cap, undefined);
+  assert.deepEqual([vid.vid.uuid, vid.vid.lightFilename, vid.vid.single, vid.vid.dimMode, vid.vid.dimValue, vid.vid.rounded, vid.vid.inversed],
+    ['U', 'media/videos/demo.mp4', true, 'width', 300, true, false]);
+  const img = swapMedia(structuredClone(cap), 'image', { single: 'docs/assets/media/buttons/save.svg' });
+  assert.deepEqual(img, { kind: 'image', img: { uuid: 'U', filename: 'media/buttons/save.svg', dimMode: 'width', dimValue: 300, rounded: true } });
+  // In the page it is the same block, now of the other kind.
+  const out = run(PAGE, OPS.editComponent('cap', c => swapMedia(c, 'image', { single: 'docs/assets/media/buttons/save.svg' })));
+  assert.equal(findComponent(out, 'cap').component.kind, 'image');
 });
 
 test('media picks become components; a replacement keeps the size settings', () => {
@@ -760,6 +793,40 @@ test('pageSettings changes only what it is given, keeping the audience tag apart
   assert.equal(readPageSettings(none).writtenFor, 'none');
   assert.doesNotMatch(none, /icon:/);
   assert.equal(OPS.pageSettings({}).subject(md), 'Edited page settings');
+});
+
+test('table: a cell is a container of one capture or image; a block moves in, is changed there, and moves out', () => {
+  const cap = findComponent(PAGE, 'cap').component.cap;
+  const cell = { kind: TABLE_CELL, uuid: tableCellId('tbl', 0, 1) };
+  assert.deepEqual(parseTableCellId(tableCellId('tbl', -1, 2)), { uuid: 'tbl', row: -1, col: 2 });
+  assert.deepEqual(readContainer(PAGE, cell).components, [], 'a cell of words holds no block');
+  assert.equal(readContainer(PAGE, { kind: TABLE_CELL, uuid: tableCellId('tbl', 5, 0) }), null);
+  // In: the block leaves where it stood and the cell holds it, under the same identity.
+  let out = run(PAGE, OPS.moveTo('cap', cell, 0));
+  let hit = findComponent(out, 'cap');
+  assert.deepEqual(hit.container, cell);
+  assert.equal(hit.component.cap.lightFilename, cap.lightFilename);
+  assert.equal(parseCellMedia(findComponent(out, 'tbl').component.tbl.rows[0][1]).capture.uuid, 'cap');
+  assert.equal(findComponent(out, 'tbl').component.tbl.rows[0][0], '1', 'the other cells stay');
+  assert.equal([...walkPage(out)].filter(h => h.component.kind === 'capture' && h.component.cap.uuid === 'cap').length, 1);
+  // Changed where it is: its size.
+  out = run(out, OPS.editComponent('cap', c => { c.cap.dimMode = 'width'; c.cap.dimValue = 300; }));
+  assert.deepEqual([findComponent(out, 'cap').component.cap.dimMode, findComponent(out, 'cap').component.cap.dimValue], ['width', 300]);
+  // Another dropped on it takes its place.
+  const other = mediaComponent('capture', { light: 'docs/assets/media/occ-captures/b-light-mode.png' });
+  out = run(out, OPS.insertComponents(cell, 0, [other]));
+  assert.equal(findComponent(out, 'cap'), null);
+  assert.equal(findComponent(out, other.cap.uuid).component.cap.lightFilename, other.cap.lightFilename);
+  // Out again, to stand under the table; the cell is left empty.
+  const tbl = findComponent(out, 'tbl');
+  out = run(out, OPS.moveTo(other.cap.uuid, tbl.container, tbl.index + 1));
+  hit = findComponent(out, other.cap.uuid);
+  assert.deepEqual([hit.container, hit.index], [tbl.container, tbl.index + 1]);
+  assert.equal(findComponent(out, 'tbl').component.tbl.rows[0][1], '');
+  // Deleted from a cell; and a cell of words is never emptied as a container.
+  out = run(run(out, OPS.moveTo(other.cap.uuid, cell, 0)), OPS.deleteComponent(other.cap.uuid));
+  assert.equal(findComponent(out, 'tbl').component.tbl.rows[0][1], '');
+  assert.equal(writeContainer(PAGE, { kind: TABLE_CELL, uuid: tableCellId('tbl', 0, 0) }, '', []), PAGE);
 });
 
 console.log(`\nkbPageOps: ${passed} passed`);

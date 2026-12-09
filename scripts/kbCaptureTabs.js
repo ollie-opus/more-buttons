@@ -1,5 +1,5 @@
 /**
- * kbCaptureTabs.js — the choices behind "Capture" on the in-page editor's Add
+ * kbCaptureTabs.js — the choices behind "Media" on the in-page editor's Add
  * card (support.opus-safety.co.uk), and the shape of a capture handed back to it.
  *
  * A new capture is taken on the webapp, in another tab: "Create a new
@@ -42,18 +42,25 @@ export function captureTabChoices(tabs = [], hasLast = false) {
   ];
 }
 
+/** The pick that is no pick: it shows the webapp tabs open now, to choose one of. */
+export const EXISTING_TAB = `${TAB_PICK}existing`;
+/** "Add from library": a capture, an image or a video the library already holds. */
+export const LIBRARY_PICK = 'library';
+
 /**
- * What the editor asks once "Capture" has been added somewhere: the groups of
- * its floating menu, each `{ title, items: [{ id, label, disabled? }] }`.
- * A new capture is taken in one of `tabs` (the open webapp tabs,
- * [{id, title, url}]), a new tab, or the last-captured page (`hasLast`;
- * without one it is there, disabled); 'capture' is the pick from the library
- * the editor already knows.
+ * What the editor asks once "Media" has been added somewhere: the groups of
+ * its menu, each `{ title, items: [{ id, label, disabled?, opens? }] }`.
+ * A new capture is taken in a new tab, on the last-captured page (`hasLast`;
+ * without one it is there, disabled), or in one of `tabs` (the open webapp
+ * tabs, [{id, title, url}]): those are kept behind "Open existing tab", whose
+ * `opens` lists them (it is disabled when none is open). LIBRARY_PICK is the
+ * pick from the media library: captures, images and videos alike.
  */
-export function captureChoiceGroups(tabs = [], hasLast = false) {
+export function mediaChoiceGroups(tabs = [], hasLast = false) {
+  const [fresh, last, ...open] = captureTabChoices(tabs, hasLast);
   return [
-    { title: 'Create a new capture', items: captureTabChoices(tabs, hasLast) },
-    { title: 'Existing capture', items: [{ id: 'capture', label: 'Add from library' }] },
+    { title: 'Create a new capture', items: [fresh, last, { id: EXISTING_TAB, label: 'Open existing tab', opens: open, ...(open.length ? {} : { disabled: true }) }] },
+    { title: 'Existing media', items: [{ id: LIBRARY_PICK, label: 'Add from library' }] },
   ];
 }
 

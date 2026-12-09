@@ -313,12 +313,53 @@ function cleanEmptyMonthSection(md, monthLabel, year) {
   return cleanEmptyYearSection(md, year);
 }
 
+// An update's date of release as `2026-10-06` ('' when its title carries none that reads as one).
+const isoOfBlock = adm => isoOfUpdateDate(splitUpdateTitle(adm.type, adm.title).date);
+
+// The lines of the month `monthLabel` in `lines`: [its heading, the next heading or the end), or null.
+function monthRange(lines, monthLabel) {
+  const start = lines.findIndex(l => l.trimEnd() === `### ${monthLabel}`);
+  if (start === -1) return null;
+  let end = start + 1;
+  // An update's own lines are indented: a `#` at the margin is a heading of the page.
+  while (end < lines.length && !/^#{2,3} /.test(lines[end])) end++;
+  return { start, end };
+}
+
+// Does the update `uuid` stand where its date puts it: under its own month, no
+// newer update below it there and no older one above?
+function standsInOrder(md, uuid, isoDate) {
+  const range = monthRange(md.split('\n'), getYearMonthFromDateStr(isoDate).monthLabel);
+  if (!range) return false;
+  const inMonth = topUpdates(md).filter(a => a.headerLine > range.start && a.headerLine < range.end);
+  const at = inMonth.findIndex(a => a.uuid === uuid);
+  if (at === -1) return false;
+  return inMonth.every((a, i) => {
+    const iso = isoOfBlock(a);
+    return !iso || i === at || (i < at ? iso >= isoDate : iso <= isoDate);
+  });
+}
+
+/**
+ * Put an update on the live page. Within its month the updates run newest
+ * release first, as the months and years do: it goes above the first one
+ * released on its day or before, whenever it happens to be pushed. One already
+ * on the page (the same uuid) is replaced where it stands, unless its date no
+ * longer belongs there: then it moves.
+ */
 export function insertUpdateIntoMarkdown(markdown, update, captures = []) {
-  if (update.uuid && parseUpdateBlocks(markdown).some(u => u.uuid === update.uuid)) {
-    return replaceAdmonitionByUUID(markdown, update.uuid, buildUpdateBlock(update, captures));
-  }
   const block = buildUpdateBlock(update, captures);
-  const { year, month, monthLabel } = getYearMonthFromDateStr(update.date);
+  if (update.uuid && parseUpdateBlocks(markdown).some(u => u.uuid === update.uuid)) {
+    const inPlace = replaceAdmonitionByUUID(markdown, update.uuid, block);
+    if (standsInOrder(inPlace, update.uuid, update.date)) return inPlace;
+    return placeUpdateBlock(deleteUpdateFromMarkdown(markdown, update.uuid), block, update.date);
+  }
+  return placeUpdateBlock(markdown, block, update.date);
+}
+
+// `block` (an update written out, released on `isoDate`) into a page it is not on.
+function placeUpdateBlock(markdown, block, isoDate) {
+  const { year, month, monthLabel } = getYearMonthFromDateStr(isoDate);
   let md = markdown;
 
   // Ensure year section exists
@@ -359,15 +400,27 @@ export function insertUpdateIntoMarkdown(markdown, update, captures = []) {
       md = md.slice(0, absIdx) + monthBlock + md.slice(absIdx);
     } else {
       const absEnd = nextYearMatch ? md.indexOf(nextYearMatch[0], afterYearLine) : md.length;
-      md = md.slice(0, absEnd) + monthBlock + md.slice(absEnd);
+      // A blank line stands between the heading and whatever closes the text above it.
+      const head = md.slice(0, absEnd);
+      const gap = head.endsWith('\n\n') ? '' : head.endsWith('\n') ? '\n' : '\n\n';
+      md = head + gap + monthBlock + md.slice(absEnd);
     }
   }
 
-  // Insert block at top of month section (after heading + blank lines)
-  const monthPos = md.search(new RegExp(`^### ${monthLabel}\\s*$`, 'm'));
-  let insertAt = md.indexOf('\n', monthPos) + 1;
-  while (insertAt < md.length && md[insertAt] === '\n') insertAt++;
-  return md.slice(0, insertAt) + block + '\n\n' + md.slice(insertAt);
+  // Within the month: above the first update released on its day or before…
+  const lines = md.split('\n');
+  const range = monthRange(lines, monthLabel);
+  const inMonth = topUpdates(md).filter(a => a.headerLine > range.start && a.headerLine < range.end);
+  const below = inMonth.find((a) => { const iso = isoOfBlock(a); return !!iso && iso <= isoDate; });
+  if (below) {
+    lines.splice(below.headerLine, 0, ...block.split('\n'), '');
+    return lines.join('\n');
+  }
+  // …or, older than all of them (or the month's first), at the month's end.
+  let at = range.end;
+  while (at > range.start + 1 && lines[at - 1] === '') at--;
+  lines.splice(at, range.end - at, '', ...block.split('\n'), '');
+  return lines.join('\n');
 }
 
 export function replaceUpdateInMarkdown(markdown, uuid, update, newCaptures = []) {
@@ -607,7 +660,13 @@ export async function cancelPublishedUpdate(uuid, { place = 0, replaced = null }
     md => (topUpdates(md).some(a => a.uuid === uuid) ? md : draftsWithBlock(md, blockOf(adm), place)),
     { commit: itemCommit(`Saved draft update '${title}'`, uuid) });
   if (replaced) {
-    await githubFetchAndPushFile(UPDATES_FILE, onProgress, md => replaceAdmonitionByUUID(md, uuid, blockOf(replaced)),
+    // The publish may have moved it to where its new date belongs: the older one goes back by its own date.
+    const wasIso = isoOfBlock(replaced);
+    await githubFetchAndPushFile(UPDATES_FILE, onProgress, (md) => {
+      const inPlace = replaceAdmonitionByUUID(md, uuid, blockOf(replaced));
+      if (!wasIso || standsInOrder(inPlace, uuid, wasIso)) return inPlace;
+      return placeUpdateBlock(deleteUpdateFromMarkdown(md, uuid), blockOf(replaced), wasIso);
+    },
       { commit: itemCommit(`Edited update '${splitUpdateTitle(replaced.type, replaced.title).title}'`, uuid) });
   } else {
     await githubFetchAndPushFile(UPDATES_FILE, onProgress, md => deleteUpdateFromMarkdown(md, uuid),

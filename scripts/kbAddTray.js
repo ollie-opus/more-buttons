@@ -19,11 +19,10 @@ const COMPONENTS = [
   { id: 'text', label: 'Text', icon: 'type' },
   { id: 'pagetitle', label: 'Page title', icon: 'heading-1' },
   { id: 'admonition', label: 'Admonition', icon: 'message-square-warning' },
-  { id: 'capture', label: 'Capture', icon: 'camera' },
+  // A capture, an image or a video: one thing to add, asked for at its place.
+  { id: 'media', label: 'Media', icon: 'image' },
   { id: 'tabs', label: 'Content tabs', icon: 'panel-top' },
   { id: 'table', label: 'Data table', icon: 'table' },
-  { id: 'image', label: 'Image', icon: 'image' },
-  { id: 'video', label: 'Video', icon: 'video' },
   { id: 'button', label: 'Button', icon: 'square-mouse-pointer' },
   { id: 'navlinks', label: 'Nav links', icon: 'list-tree' },
   { id: 'diagram', label: 'Diagram', icon: 'workflow' },

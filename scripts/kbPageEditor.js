@@ -116,7 +116,8 @@
 import { readRepoText, assetCdnUrl } from './repoClient.js';
 import { githubFetchAndPushFile, fetchFileMigratingIdentity } from './github.js';
 import { writeGuideDraft, publishGuideFiles, discardGuideDraftFiles, deleteGuideFiles, renameGuideInNav, isGuideUnlisted, setGuideVisibility } from './guides.js';
-import { watchIconSpans, getLucideSvgMarkup, lucideSvg } from './lucideIcons.js';
+import { watchIconSpans, getLucideSvgMarkup, lucideSvg, wrapLucideBody } from './lucideIcons.js';
+import { slackPost, SLACK_ICON_BODY } from './kbSlackPost.js';
 import { attachRichSurface, paintInlineAtoms } from './richTextEditor.js';
 import { resolveMenuPlacement } from './insertMenu.js';
 import { componentsMarkdown, uuidOfComponent, stripUUIDSpans } from './components.js';
@@ -135,8 +136,8 @@ import { needsFreezing, freezeCapturePick } from './captureFreeze.js';
 import { renderTree, applySearch } from './kbTree.js';
 import { renderGuidePage, pageChromeHtml, renderTextHtml, renderInlineHtml, annotationHtml, assetPathOf, TEXT_KIND, EMPTY_TEXT, UPDATE_TITLE_PLACEHOLDER, readPageTitle, pageTitleBody } from './kbPageRender.js';
 import {
-  OPS, TABLE, CODE, applyOps, dropEmptyText, seedEmptyText, commitForOps, findComponent, findOwner, readContainer,
-  newComponent, newUpdate, newTab, newText, mediaComponent, mediaFiles, splitParagraphs, parsePastedPage,
+  OPS, TABLE, TABLE_CELL, tableCellId, parseTableCellId, CODE, applyOps, dropEmptyText, seedEmptyText, commitForOps, findComponent, findOwner, readContainer,
+  newComponent, newUpdate, newTab, newText, mediaComponent, mediaKindOf, swapMedia, splitParagraphs, parsePastedPage,
   findPageTitle, canPlacePageTitle, newPageTitle, withoutPageTitles,
   readPageSettings, PAGE_HIDES,
 } from './kbPageOps.js';
@@ -145,12 +146,12 @@ import { loadTagRegistry, loadAudiences } from './tagRegistry.js';
 import {
   isUpdatesPage, isUpdateType, UPDATE_TYPES, UPDATES_ROOT, updateComponents, splitUpdateTitle, joinUpdateTitle,
   formatUpdateDate, isoOfUpdateDate, missingUpdateFields, missingMessage, commitForUpdates,
-  PUBLISH_WATCH, liveShowsUpdate, pendingPublishes,
+  PUBLISH_WATCH, liveShowsUpdate, pendingPublishes, liveUpdateGroups,
 } from './kbUpdates.js';
 import { attachUpdateSide, slideOut } from './kbUpdateSide.js';
 import { openDatePicker, closeDatePicker } from './kbDatePicker.js';
 import { publishDraftAsSaved, deleteDraft as deleteDraftUpdate, draftLiveUpdate, publishDeleteUpdate, cancelPublishedUpdate } from './systemUpdates.js';
-import { followDrag, blockTarget, sideTarget, sectionTarget, tabTarget, labelAt, carryBlocks, carryTab, carryChip, isOver, EDGE as SCROLL_EDGE } from './kbPageDrag.js';
+import { followDrag, blockTarget, tableCellTarget, sideTarget, sectionTarget, tabTarget, labelAt, carryBlocks, carryTab, carryChip, isOver, EDGE as SCROLL_EDGE } from './kbPageDrag.js';
 import { typePills } from './kbTypePicker.js';
 import { MENU_GAP, MENU_MAX_WIDTH, createVeil, menuBreak, menuGroup, menuHost, menuInput, menuMaxWidth, menuOption, menuPill, menuRow, menuView, placeAround, playIn, stepPills } from './floatMenu.js';
 import { iconMatchPills, typedIconName } from './iconPills.js';
@@ -159,12 +160,11 @@ import { attachToc } from './kbToc.js';
 import { startKbComments } from './kbCommentsUi.js';
 import { readFrontmatterHide } from './frontmatter.js';
 import { currentKbPage, refreshKbSite, injectLogButton, injectPageButton, injectCreateDraftButton, setThemeTip } from './kbSite.js';
-import { captureChoiceGroups, captureTabPick, deliveredCaptureComponent } from './kbCaptureTabs.js';
+import { mediaChoiceGroups, captureTabPick, deliveredCaptureComponent, LIBRARY_PICK } from './kbCaptureTabs.js';
 import { addTrayItems, updateTypeOf, landsInUpdate, DRAG_ONLY_HINT } from './kbAddTray.js';
 import { mediaEntryKey, mediaEntryUrl } from './kbMediaEntry.js';
 import { CAPTURE_PRESETS, capturePresetOf, applyCapturePreset } from './capturePresets.js';
 
-const MEDIA_NOUN = { capture: 'capture', image: 'image', video: 'video' };
 const MEDIA_FIELD = { capture: 'cap', image: 'img', video: 'vid' };
 const COLLAPSIBLE = [['!!!', 'Static'], ['???', 'Collapsible (closed)'], ['???+', 'Collapsible (open)']];
 const VALIGN = [['default', 'Default'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']];
@@ -186,6 +186,7 @@ const EDITABLE = '.mb-kb-text, h1[data-mb-node], h2[data-mb-node], h3[data-mb-no
  *   active: null | object, panel: null | {el: HTMLElement},
  *   mediaPaths: Promise<string[]>|null, destKinds: Map<string, string>,
  *   captureWait: null | {token: string, strikes: number, split: boolean, inserting?: boolean, target: {kind: string, uuid: string, at: number}},
+ *   mediaAsk: null | {where: object, target: {kind: string, uuid: string, at: number}},
  *   customCaptures: Set<string>,
  *   markdownView: boolean, saving: boolean, busyIcon: string|null, leaving: boolean,
  *   liveView: boolean, liveMd: string, nav: HTMLElement, sliding: boolean,
@@ -277,10 +278,10 @@ export async function kbEnterEditMode(page, { hasLive = true, noDraft = false } 
 
   state = {
     page, hasLive, md, loaded: md, title: '', article, orig, built: new Map(),
-    updates: isUpdatesPage(page), side: null, liveSide: null, pendingSide: null, ghostHover: null, openUpdates: new Set(), folds: new Map(), publishing: [], publishTimer: 0,
+    updates: isUpdatesPage(page), side: null, liveSide: null, pendingSide: null, slackSide: null, slack: null, ghostHover: null, openUpdates: new Set(), folds: new Map(), publishing: [], publishTimer: 0,
     bar: null, status, menu: null,
     ops: [], snaps: [md], redo: [], frozen: 0,
-    sel: null, picked: new Set(), cellAt: null, active: null, panel: null, mediaPaths: null, destKinds: new Map(), captureWait: null, customCaptures: new Set(),
+    sel: null, picked: new Set(), cellAt: null, active: null, panel: null, mediaPaths: null, destKinds: new Map(), captureWait: null, mediaAsk: null, customCaptures: new Set(),
     markdownView: false, saving: false, savedFlash: false, saveShownAt: 0, busyIcon: null, leaving: false,
     liveView: false, liveMd: '', nav: null, sliding: false, noDraft,
     // Page visibility (zensical.toml, not the draft): read when Page settings first opens, written by Save.
@@ -346,7 +347,7 @@ async function takeUpDraft() {
   if (read == null) return;
   const md = seedEmptyText(read);
   Object.assign(state, { md, loaded: md, ops: [], snaps: [md], redo: [], frozen: 0, noDraft: false, liveView: false });
-  document.documentElement.classList.remove('mb-kb-no-draft', 'mb-kb-live-view');
+  document.documentElement.classList.remove('mb-kb-no-draft', 'mb-kb-live-view', 'mb-kb-upd-stack');
   syncViewChrome();
   render();
   refreshSaveState();
@@ -600,6 +601,7 @@ function placeFoot() {
   const { article, bar } = state;
   bar.classList.toggle('--bare', state.markdownView && !state.liveView);
   article.append(bar);
+  paintSlack(); // the redraw took the marks on the updates in the message
   if (state.adding) drawTray(); // what can be added may have changed with the page
   paintStatus();
   bar.querySelectorAll('.mb-kb-save, .mb-kb-foot__picks').forEach(sizeFootPiece); // measurable now it is on the page
@@ -857,14 +859,18 @@ function onAddDown(e) {
       if (onFoot) { letGo(); return null; }
       if (section) return sectionTarget(state.article, y, probe);
       holdOver(x, y);
-      const target = blockTarget(state.article, x, y, probe, TEXT_KIND, [], o => !isUpdateEl(o));
+      // Media can go into a cell of a data table (a capture or an image: openPicker).
+      const inCell = item.id === 'media' ? tableCellTarget(state.article, x, y) : null;
+      if (inCell && (!state.updates || inUpdate(inCell.tableCell.uuid))) return inCell;
+      const target = blockTarget(state.article, x, y, probe, TEXT_KIND, [], o => !isUpdateEl(o) && !o.closest('[data-mb-media-cell]'));
       // On System Updates a component goes inside an update, and nowhere else.
       if (state.updates && !landsInUpdate(target, TEXT_KIND.section, inUpdate)) return null;
       return target;
     },
     drop: target => {
-      const box = lineBox(target.line);
       setAdding(false);
+      if (target.tableCell) { addAt(item.id, cellPlace(target.tableCell), elBox(target.cellEl)); return; }
+      const box = lineBox(target.line);
       if (section) { addSectionAt(target.at); return; }
       addAt(item.id, target.beside ? { beside: target.beside, side: target.side } : { ...target.container, at: target.at }, box);
     },
@@ -886,6 +892,10 @@ const lineBox = line => ({
   width: line.width ?? 0,
   height: line.height ?? 0,
 });
+const elBox = el => {
+  const r = el.getBoundingClientRect();
+  return { left: r.left + window.scrollX, top: r.top + window.scrollY, width: r.width, height: r.height };
+};
 function pageEndBox() {
   const tags = pageEndPlace().getBoundingClientRect();
   const r = tags.height > 0 ? tags : state.bar.getBoundingClientRect(); // (tags that are hidden have no place)
@@ -935,6 +945,11 @@ function injectPageButtons() {
     // Delete guide, left of Edit log: only here, where the live page is looked
     // at. (System Updates is not a guide: its updates are deleted one by one.)
     if (!state.updates) injectPageButton(document, { cls: 'mb-kb-delete', icon: 'trash-2', title: 'Delete guide', onClick: () => deleteGuide() });
+    // On System Updates, left of Edit log: a Slack message made from live updates.
+    if (state.updates) {
+      const slack = injectPageButton(document, { cls: 'mb-kb-slack', svg: SLACK_ICON, title: SLACK_TIP(), onClick: () => setSlack(!state.slack) });
+      slack?.setAttribute('aria-pressed', String(!!state.slack));
+    }
     injectLogButton(document, state.page);
     paintBusyIcon();
     return;
@@ -1245,6 +1260,8 @@ function buildSide() {
   // The live content's own pair: Create draft and Delete (kbUpdateSide.js).
   state.liveSide = attachUpdateSide({ ...common, live: true, hasDraft: uuid => inDrafts(uuid), onDraft: uuid => draftOfLiveUpdate(uuid), onDelete: uuid => deleteLiveUpdate(uuid) });
   // And the one beside an update being published: Cancel publish.
+  // While a Slack message is being made, the live pair is Add to / Remove from message.
+  state.slackSide = attachUpdateSide({ ...common, slack: true, inMessage: uuid => !!state?.slack?.has(uuid), onAdd: uuid => slackPick(uuid, true), onRemove: uuid => slackPick(uuid, false) });
   state.pendingSide = attachUpdateSide({
     ...common, pending: true,
     nodeOf: uuid => (state ? ghostEl(uuid)?.querySelector('.mb-kb-upd-ghost__body > details') ?? null : null),
@@ -1261,11 +1278,98 @@ function syncSide() {
   const el = !menu.dragging && !state.markdownView && !state.sliding ? nodeEl(menu.open ? state.sel : menu.hover) : null;
   const uuid = el?.closest('[data-mb-update]')?.dataset.mbNode ?? null;
   side.show(state.liveView ? null : uuid);
-  state.liveSide.show(state.liveView ? uuid : null);
+  state.liveSide.show(state.liveView && !state.slack ? uuid : null);
+  state.slackSide.show(state.liveView && state.slack ? uuid : null);
   state.pendingSide.show(!state.liveView && !state.markdownView && !state.sliding && !menu.dragging ? state.ghostHover : null);
 }
 
 const inDrafts = uuid => updateComponents(workingMd()).some(c => c.adm.uuid === uuid);
+
+// ── A Slack message from live updates ────────────────────────────────────────
+// The Slack icon beside the title, on the live content of System Updates,
+// turns it on and off (`state.slack`: the uuids in the message, null when
+// off). While it is on, the buttons beside a live update are Add to message
+// and Remove from message, the updates in the message are outlined, and the
+// foot's card reads "Create slack message": clicked, the message
+// (kbSlackPost.js) goes on the clipboard, the updates in the page's own order
+// whatever order they were added in, and it turns itself off.
+
+const SLACK_ICON = wrapLucideBody('slack', SLACK_ICON_BODY);
+const SLACK_TIP = () => (state?.slack ? 'Cancel slack post' : 'Create slack post');
+const SLACK_ADD = { icon: '', label: 'Add' }; // the card's own face, read once to be put back
+const liveUpdates = () => liveUpdateGroups(state.liveMd).flatMap(g => g.updates).filter(u => u.uuid);
+
+function setSlack(on) {
+  if (!state?.updates || !state.liveView || state.sliding) return;
+  state.slack = on ? new Set() : null;
+  state.liveSide.release();
+  state.slackSide.release();
+  paintSlack();
+  syncSide();
+}
+
+function slackPick(uuid, on) {
+  if (!state?.slack) return;
+  if (on) state.slack.add(uuid); else state.slack.delete(uuid);
+  paintSlack();
+  // The card answers with a slow wash of colour: purple for one added, red for
+  // one taken out (formsStyling.css; not for a reader who asked for calm).
+  const card = state.bar.querySelector('.mb-kb-addnew');
+  clearTimeout(slackBumpTimer);
+  card.classList.remove('--slack-add', '--slack-remove');
+  void card.offsetWidth; // one straight after another starts afresh
+  card.classList.add(on ? '--slack-add' : '--slack-remove');
+  slackBumpTimer = setTimeout(() => card.classList.remove('--slack-add', '--slack-remove'), 1500);
+}
+let slackBumpTimer = 0;
+
+/** What shows that a message is being made: the icon held down, the card's words, the outlined updates. */
+function paintSlack() {
+  const { bar, article, slack } = state;
+  const on = !!slack && state.liveView;
+  bar.classList.toggle('--slack', on);
+  const btn = article.querySelector('.mb-kb-slack');
+  if (btn) { btn.setAttribute('aria-pressed', String(on)); setThemeTip(document, btn, SLACK_TIP()); }
+  for (const el of article.querySelectorAll('[data-mb-update]')) el.classList.toggle('mb-kb-slack-in', on && slack.has(el.dataset.mbNode));
+  const toggle = bar.querySelector('.mb-kb-addnew__toggle');
+  const [icon, label] = toggle.children;
+  if (!SLACK_ADD.icon && !toggle.dataset.slack) SLACK_ADD.icon = icon.innerHTML;
+  const n = on ? liveUpdates().filter(u => slack.has(u.uuid)).length : 0;
+  if (on) {
+    toggle.dataset.slack = '1';
+    icon.innerHTML = SLACK_ICON;
+    label.textContent = n ? `Create slack message (${n} ${n === 1 ? 'update' : 'updates'})` : 'Create slack message';
+  } else if (toggle.dataset.slack) {
+    delete toggle.dataset.slack;
+    if (SLACK_ADD.icon) icon.innerHTML = SLACK_ADD.icon;
+    else getLucideSvgMarkup('plus').then(svg => { if (svg && !toggle.dataset.slack) icon.innerHTML = svg; }).catch(() => {});
+    label.textContent = SLACK_ADD.label;
+  }
+}
+
+async function copySlackPost() {
+  const picked = liveUpdates().filter(u => state.slack.has(u.uuid));
+  if (!picked.length) {
+    setStatus(state.status, 'Add an update to the message first: hover one and choose "Add to message"', { hideAfter: 3200 });
+    return;
+  }
+  const { text, html } = slackPost(picked);
+  try {
+    // Formatted for Slack's message box, and as markdown for anywhere that reads only text.
+    if (typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+      })]);
+    } else await navigator.clipboard.writeText(text);
+  } catch (err) {
+    if (state) setStatus(state.status, 'Could not copy the message: ' + err.message, { tone: 'error', hideAfter: 6000 });
+    return;
+  }
+  if (!state) return;
+  setSlack(false);
+  setStatus(state.status, `Slack message for ${picked.length} ${picked.length === 1 ? 'update' : 'updates'} copied to the clipboard`, { tone: 'ok', hideAfter: 3200 });
+}
 
 // One short movement of one element, over as soon as it has run (never later
 // than its length, even where no frames are drawn). Nothing of it is left on
@@ -1913,6 +2017,7 @@ async function slideToView(live, afterRender = null) {
   try {
     await slideContent({ x: 0, o: 1 }, { x: way * SLIDE.px, o: 0 }, SLIDE.out, 'cubic-bezier(0.5, 0, 0.75, 0)');
     state.liveView = live;
+    if (!live) state.slack = null; // a Slack message is made on the live content only
     if (live) state.markdownView = false;
     root.classList.toggle('mb-kb-live-view', live);
     syncViewChrome();
@@ -2306,7 +2411,8 @@ function flashCopied() {
 // ── Pasting with the keyboard ────────────────────────────────────────────────
 // Ctrl/Cmd+V on the page (not in text being typed) pastes what is on the
 // clipboard as blocks: below the lowest of what is selected, or with nothing
-// selected at the end of the page. "Paste copied markdown" on the Add card
+// selected at the end of the page (on System Updates: of the update the
+// pointer is on). "Paste copied markdown" on the Add card
 // does the same at the place it was opened for.
 
 /** What pasting `text` into `target` would add, or { error }: headings only go into a section. */
@@ -2345,16 +2451,35 @@ function belowPicked() {
   return hit ? { ...hit.container, at: hit.index + 1 } : null;
 }
 
+/**
+ * System Updates has no end of the page to paste at (a block lives inside an
+ * update): with nothing selected, a paste goes to the end of the update the
+ * pointer is on, which opens to show it.
+ */
+function pointedUpdateTarget() {
+  const uuid = nodeEl(state.menu.hover)?.closest('[data-mb-update]:not(.mb-kb-upd-ghost *)')?.dataset.mbNode;
+  if (!uuid) return null;
+  const container = { kind: TEXT_KIND.admonition, uuid };
+  const body = readContainer(workingMd(), container);
+  if (!body) return null;
+  state.openUpdates.add(uuid);
+  return { ...container, at: body.components.length };
+}
+
 function onPaste(e) {
-  if (!state || state.liveView || state.markdownView || state.sliding || state.updates) return;
-  if (inField(e.target) || state.panel || document.querySelector('.mb-editlog-popup, .mb-kb-pastepop')) return;
+  if (!state || state.liveView || state.markdownView || state.sliding) return;
+  if (inField(e.target) || state.panel || document.querySelector('.mb-editlog-popup, .mb-kb-pastepop, .mb-kb-pickpop')) return;
   const text = e.clipboardData?.getData('text/plain') ?? '';
   if (!text.trim()) return;
   e.preventDefault();
   settle();
   const below = state.picked.size > 0;
-  const target = below ? belowPicked() : lastSectionTarget();
-  if (!target) return;
+  const target = below ? belowPicked() : state.updates ? pointedUpdateTarget() : lastSectionTarget();
+  // Only updates stand in the list itself: what is pasted goes inside one.
+  if (!target || target.kind === UPDATES_ROOT.kind) {
+    if (state.updates) setStatus(state.status, 'Select a block, or point at an update, to paste into it.', { tone: 'error', hideAfter: 5000 });
+    return;
+  }
   const pasted = readPaste(text, target);
   if (pasted.error) { setStatus(state.status, pasted.error, { tone: 'error', hideAfter: 5000 }); return; }
   if (!pasted.components.length && !pasted.sections.length) return;
@@ -2424,12 +2549,12 @@ const plainQuotes = v => v.replace(/<[^>]*>|"/g, m => (m === '"' ? "'" : m));
 const BLOCK_MENU_GAP = 12;   // between the menu and what it is for: clear of the thing's dashed line (PICK_PAD)
 const BLOCK_MENU_EDGE = 8;   // the menu keeps this far inside the window
 const BLOCK_MENU_STRIP = 40; // px the strip under a menu with no margin starts left of it (its soft edge)
+const PICKER_MIN = 380;      // px the media library's menu is given on the rail
 const BLOCK_MENU_MIN = 260; // px the menu is given even where the margin is narrower
 const HOVER_LINGER = 250; // ms `hover` outlives the pointer leaving for nothing in particular
 
 const YES_NO = [['yes', 'Yes', 'edit'], ['no', 'No', 'grey']];
 const pills = (label, options, value, set, hint) => ({ kind: 'pills', label, options, value, set, hint });
-const titleCase = s => s.replace(/(^|[\s-])([a-z])/g, (_, gap, ch) => gap + ch.toUpperCase());
 
 let sitePages = null;   // the site's pages, once read (a button's Internal page is searched for among them)
 let lucideNames = null; // the icons there are, once read (an icon's field takes no other name)
@@ -2683,7 +2808,7 @@ function buildBlockMenu() {
 
   const queue = () => {
     if (menu.frame) return;
-    menu.frame = requestAnimationFrame(() => { menu.frame = 0; if (state) { placeBlockMenu(); placePicked(); placeCaptureVeil(); state.side?.place(); state.liveSide?.place(); state.pendingSide?.place(); } });
+    menu.frame = requestAnimationFrame(() => { menu.frame = 0; if (state) { placeBlockMenu(); placePicked(); placeCaptureVeil(); rail?.place(); state.side?.place(); state.liveSide?.place(); state.slackSide?.place(); state.pendingSide?.place(); } });
   };
   window.addEventListener('scroll', queue, { passive: true });
   window.addEventListener('resize', queue);
@@ -3323,6 +3448,7 @@ function onPickDown(e, drag) {
   // (asked about first: deleteDragged): red, and saying so, until the drag is over.
   let bin = null;
   let carried = null;
+  let intoCells = false;
   const binOpen = () => {
     const card = state.bar.querySelector('.mb-kb-addnew');
     if (!card) return;
@@ -3406,6 +3532,8 @@ function onPickDown(e, drag) {
       closeSettings();
       closePanel();
       uuids = dragGroup(uuid);
+      // A capture or an image, dragged alone, can go into a cell of a data table.
+      intoCells = !section && !cell && uuids.length === 1 && ['capture', 'image'].includes(findComponent(workingMd(), uuid)?.component.kind);
       binOpen();
       nestOpen();
     },
@@ -3420,7 +3548,10 @@ function onPickDown(e, drag) {
       if (tile) return { nest: tile.uuid };
       if (section) return sectionTarget(state.article, y, el, uuids.length > 1);
       holdOver(x, y, el);
-      const beside = o => !isUpdateEl(o);
+      const inCell = intoCells ? tableCellTarget(state.article, x, y) : null;
+      if (inCell) return inCell.cellEl.contains(el) ? null : inCell; // (not the cell it is in)
+      // Nothing goes beside what a cell of a data table holds.
+      const beside = o => !isUpdateEl(o) && !o.closest('[data-mb-media-cell]');
       // A cell stays a cell: it lands beside another, or beside a block (a
       // grid of the two), and nowhere else.
       if (cell) return sideTarget(state.article, x, y, [el], beside);
@@ -3437,6 +3568,10 @@ function onPickDown(e, drag) {
       binShut(); // before the page is redrawn
       nestShut();
       if (target.delete) { deleteDragged(uuids); return; }
+      if (target.tableCell) {
+        pushOp(OPS.moveTo(uuid, cellPlace(target.tableCell), 0), () => { select(uuid); reveal(uuid); });
+        return;
+      }
       const many = uuids.length > 1;
       if (target.nest) {
         // Past the end: last under its new section.
@@ -3494,6 +3629,7 @@ function onHeldDown(e) {
   if (!node || !menu.spec || (mode === 'pick' && !drag)) return;
   e.preventDefault();
   e.stopPropagation();
+  if (mode === 'menu') noteCell(t);
   const mine = held = { mode, uuid: node.dataset.mbNode };
   // Its mouse events are swallowed until the click that ends it, or a moment
   // after it is let go where no click follows (a drag).
@@ -3505,6 +3641,12 @@ function onHeldDown(e) {
   window.addEventListener('pointerup', done, true);
   window.addEventListener('pointercancel', done, true);
   if (mode === 'pick') onPickDown(e, drag);
+}
+
+/** The cell of a data table a press was in becomes the one its menu is about. */
+function noteCell(t) {
+  const cell = t.closest('[data-mb-edit="cell"], [data-mb-media-cell]');
+  if (cell) state.cellAt = { uuid: cell.dataset.mbMediaCell ?? cell.dataset.mbUuid, row: Number(cell.dataset.mbRow), col: Number(cell.dataset.mbCol) };
 }
 
 function onHeldMouse(e) {
@@ -3871,6 +4013,20 @@ function tableSettings(md, hit) {
   };
 }
 
+// ── Captures and images in the cells of a data table ─────────────────────────
+// A cell that holds one is a container of that one block (kbPageOps.js
+// TABLE_CELL): a capture or an image dragged over a cell goes into it.
+
+/** A cell ({ uuid, row, col }: kbPageDrag tableCellTarget) as a place for something new. */
+const cellPlace = cell => ({ kind: TABLE_CELL, uuid: tableCellId(cell.uuid, cell.row, cell.col), at: 0 });
+
+/** The cell of a data table as drawn, by its container identity, or null. */
+function tableCellEl(id) {
+  const at = parseTableCellId(id);
+  return at ? [...(nodeEl(at.uuid)?.querySelectorAll('th, td') ?? [])]
+    .find(el => Number(el.dataset.mbRow) === at.row && Number(el.dataset.mbCol) === at.col) ?? null : null;
+}
+
 function codeSettings(md, hit) {
   const cb = hit.component.cb;
   const uuid = cb.uuid;
@@ -3969,52 +4125,62 @@ function navLinksSettings(md, hit) {
   };
 }
 
-const shownImg = el => (el?.matches('img') ? el : el?.querySelector('img')) ?? null;
+const shownMedia = el => (el?.matches('img, video') ? el : [...(el?.querySelectorAll('img, video') ?? [])].find(n => n.getClientRects().length)) ?? null;
 
+// A capture, an image and a video are one thing here, "Media", with one menu:
+// the size presets (capturePresets.js), what only Custom sets by hand, how a
+// video plays, the theme of a light and dark pair, and the file itself.
 function mediaSettings(md, hit) {
   const kind = hit.component.kind;
   const key = MEDIA_FIELD[kind];
-  const noun = MEDIA_NOUN[kind];
   if (!key) return null;
   const m = hit.component[key];
   const uuid = m.uuid;
   // Theme means nothing without a light and dark pair (images, single videos).
   const paired = kind === 'capture' || !!m.darkFilename;
-  // A capture is one of four kinds (capturePresets.js), read from the size
-  // and corners it already has. Only Custom shows those two to be set by
-  // hand; one picked as Custom stays Custom for this edit even while its
-  // values happen to be a preset's.
-  const preset = kind !== 'capture' ? null
-    : state.customCaptures.has(uuid) ? 'custom' : capturePresetOf(m);
-  const byHand = !preset || preset === 'custom';
+  // The size is one of the presets, read from the size and corners the thing
+  // already has. Only Custom shows those two to be set by hand; one picked as
+  // Custom stays Custom for this edit even while its values happen to be a
+  // preset's.
+  const preset = state.customCaptures.has(uuid) ? 'custom' : capturePresetOf(m);
+  const byHand = preset === 'custom';
+  const sized = (m.dimMode ?? 'none') !== 'none';
+  // In a cell of a data table only the files and the size are kept: corners
+  // and theme are not asked for there.
+  const inCell = hit.container.kind === TABLE_CELL;
   return {
-    label: titleCase(noun),
+    label: 'Media',
     fields: [
-      preset && pills('Size', CAPTURE_PRESETS, preset, v => {
+      pills('Size', CAPTURE_PRESETS, preset, v => {
         if (v === 'custom') state.customCaptures.add(uuid); else state.customCaptures.delete(uuid);
         // Custom has no Auto of its own: one that was Auto starts at the width it is shown.
-        const shown = v === 'custom' && (m.dimMode ?? 'none') === 'none'
-          ? Math.round(shownImg(nodeEl(uuid))?.getBoundingClientRect().width || 0) || 400 : 0;
+        const shown = v === 'custom' && !sized
+          ? Math.round(shownMedia(nodeEl(uuid))?.getBoundingClientRect().width || 0) || 400 : 0;
         edit(uuid, c => {
-          applyCapturePreset(c.cap, v);
-          if (shown) Object.assign(c.cap, { dimMode: 'width', dimValue: shown });
+          applyCapturePreset(c[key], v);
+          if (shown) Object.assign(c[key], { dimMode: 'width', dimValue: shown });
         });
       }),
-      byHand && { kind: 'size', label: 'Dimension', mode: m.dimMode ?? 'none', value: m.dimValue, noAuto: !!preset,
+      // Auto is the Size preset of that name: Custom offers only the two set by
+      // hand (one written before the presets, at its own size with square
+      // corners, still shows where it stands).
+      byHand && { kind: 'size', label: 'Dimension', mode: m.dimMode ?? 'none', value: m.dimValue, noAuto: sized,
         set: (mode, value) => edit(uuid, c => {
           c[key].dimMode = mode;
           c[key].dimValue = mode === 'none' ? null : Math.max(1, parseInt(value, 10) || 300);
         }) },
       kind === 'video' && pills('Playback', [['animation', 'Animation'], ['clip', 'Clip']], m.playback === 'clip' ? 'clip' : 'animation',
         v => edit(uuid, c => { c.vid.playback = v; })),
-      byHand && pills('Corner rounding', [['disabled', 'Disabled'], ['enabled', 'Enabled']], m.rounded ? 'enabled' : 'disabled',
+      byHand && !inCell && pills('Corner rounding', [['disabled', 'Disabled'], ['enabled', 'Enabled']], m.rounded ? 'enabled' : 'disabled',
         v => edit(uuid, c => { c[key].rounded = v === 'enabled'; })),
-      paired && pills('Theme', [['default', 'Default'], ['inversed', 'Inversed']], m.inversed ? 'inversed' : 'default',
+      paired && !inCell && pills('Theme', [['default', 'Default'], ['inversed', 'Inversed']], m.inversed ? 'inversed' : 'default',
         v => edit(uuid, c => { c[key].inversed = v === 'inversed'; })),
-      { kind: 'buttons', label: titleCase(noun), items: [
-        { icon: 'replace', label: `Choose a different ${noun}`, run: () => {
+      { kind: 'buttons', label: 'File', items: [
+        // Any file of the library: one of another kind (a video for a capture)
+        // takes this one's place, size and corners (kbPageOps swapMedia).
+        { icon: 'replace', label: 'Choose different media', run: () => {
           closeSettings();
-          openPicker(kind, nodeEl(uuid), pick => edit(uuid, c => { Object.assign(c[key], mediaFiles(kind, pick)); }));
+          openPicker(() => nodeEl(uuid), (pick, picked) => edit(uuid, c => swapMedia(c, picked, pick)), { cell: inCell });
         } },
         // The file's own page in the admin area: where it is used, recapture,
         // replace. A new tab, so the draft and its unsaved edits stay put.
@@ -4511,7 +4677,8 @@ const pageEndPlace = () => state.article.querySelector(':scope > .md-tags') ?? s
 
 // `where` is a place for something new: { kind, uuid, at } (a container and
 // an index among its blocks), or { beside, side } (in a column of its own
-// beside a block or a column: kbPageDrag sideTarget).
+// beside a block or a column: kbPageDrag sideTarget). A cell of a data table is
+// such a container too, for a capture or an image (cellPlace).
 
 /** The container and index nearest a place: itself, or just after what it is beside. */
 function flatPlace(where) {
@@ -4523,6 +4690,7 @@ function flatPlace(where) {
 
 /** The element of the page a place is drawn at: its marker, or what it is beside (a column's whole row). */
 function placeEl(where) {
+  if (where.kind === TABLE_CELL) return nodeEl(parseTableCellId(where.uuid)?.uuid);
   if (!where.beside) return slotFor(where) ?? pageEndPlace();
   const el = nodeEl(where.beside.cell ?? where.beside.block);
   return el?.dataset.mbKind === 'cell' ? el.closest('[data-mb-kind="grid"]') ?? el : el;
@@ -4534,8 +4702,8 @@ function placeEl(where) {
  */
 function addAt(id, where, box) {
   deactivate();
-  // A capture is a new one, taken on the webapp, or one from the library: asked first.
-  if (id === 'capture') askCapture(where, box); else placeNew(id, where, box);
+  // Media is a new capture, taken on the webapp, or a file from the library: asked first.
+  if (id === 'media') askMedia(where); else placeNew(id, where, box);
 }
 
 function placeNew(id, where, box) {
@@ -4557,10 +4725,6 @@ function placeNew(id, where, box) {
     if (where.beside) insert([newText()]); else startText(flat, place);
     return;
   }
-  if (MEDIA_FIELD[id]) {
-    openPicker(id, place, pick => insert([mediaComponent(id, pick)], false));
-    return;
-  }
   if (id === 'paste') {
     // Headings in what is pasted become sections of their own, which only a
     // section can be followed by.
@@ -4578,29 +4742,191 @@ function placeNew(id, where, box) {
   if (id === 'navlinks' && state.sel === component.nav.uuid) openSettings();
 }
 
-// Which capture: a new one, taken in a webapp tab (the tabs open at that
-// moment, a new one, or the last-captured page again), or one from the
-// library. Asked at the place it is going to, in the editor's floating menu.
-async function askCapture(where, box) {
+// ── Media: which, asked on the rail ──────────────────────────────────────────
+// "Media" is one thing to add: a new capture, taken in a webapp tab (a new
+// one, the last-captured page again, or one of the tabs open at that moment),
+// or a capture, an image or a video the library already holds. While it is
+// being decided a yellow "Inserting media" box stands where it will go, the
+// rest of the page washed back round it, and the question stands on the rail:
+// out to the right, where a block's own menu does.
+async function askMedia(where) {
   const draft = state;
+  const target = flatPlace(where);
+  if (!target) return;
+  closeSettings();
+  closePanel();
+  closeChoices?.();
+  const ask = { where, target };
+  state.mediaAsk = ask;
+  drawCaptureWait();
   const { tabs, hasLast } = await webappTabs();
-  if (state !== draft || state.liveView || state.markdownView) return; // the page moved on while the tabs were read
-  openChoices(box, 'Capture', captureChoiceGroups(tabs, hasLast), id => {
+  if (state !== draft || state.mediaAsk !== ask) return; // the page moved on while the tabs were read
+  if (state.liveView || state.markdownView) { endMediaAsk(ask); return; }
+  openChoices(mediaAskEl, 'Media', mediaChoiceGroups(tabs, hasLast), id => {
     const tabPick = captureTabPick(id);
-    if (!tabPick) { placeNew('capture', where, box); return; }
-    const flat = flatPlace(where);
-    if (flat) startCapture(tabPick.tabId, flat, !!tabPick.reopen, where.beside ? where : null);
-  });
+    if (tabPick) {
+      endMediaAsk(ask);
+      startCapture(tabPick.tabId, target, !!tabPick.reopen, where.beside ? where : null);
+      return;
+    }
+    if (id !== LIBRARY_PICK) { endMediaAsk(ask); return; }
+    // The box stays while the library is looked through.
+    openPicker(mediaAskEl, pick => { endMediaAsk(ask); insertMedia(where, pick); },
+      { cell: target.kind === TABLE_CELL, onDismiss: () => endMediaAsk(ask) });
+  }, () => endMediaAsk(ask));
+}
+
+const mediaAskEl = () => state?.article.querySelector('.mb-kb-mediaask') ?? null;
+
+// The question is over: answered, or put away.
+function endMediaAsk(ask) {
+  if (!state || state.mediaAsk !== ask) return;
+  state.mediaAsk = null;
+  drawCaptureWait();
+}
+
+// The yellow box where the media being chosen will go. Drawn again after
+// every redraw (drawCaptureWait), like the box of a capture in progress,
+// whose look it shares.
+function drawMediaAsk() {
+  mediaAskEl()?.remove();
+  const ask = state?.mediaAsk;
+  if (!ask) return;
+  const el = document.createElement('div');
+  el.className = 'mb-kb-capwait --inserting mb-kb-mediaask';
+  el.contentEditable = 'false';
+  el.innerHTML = '<button type="button" class="mb-kb-capwait__main" disabled><span class="more-buttons-icon">image</span><span class="mb-kb-capwait__text"><strong>Inserting media</strong><span class="mb-kb-capwait__hint">Choose what to insert from the menu</span></span></button>';
+  const target = captureTarget(ask.target);
+  // Going into a cell of a data table: the cell is lit, and the box stands under the table.
+  const cell = target?.kind === TABLE_CELL ? tableCellEl(target.uuid) : null;
+  cell?.classList.add('mb-kb-cellover');
+  const table = cell?.closest('.mb-kb-leaf[data-mb-comp="table"]');
+  if (table) table.after(el); else (target && slotFor(target) || pageEndPlace()).before(el);
+}
+
+/** Add the file picked from the library at `where`, as the kind of component it is. */
+function insertMedia(where, pick) {
+  const kind = mediaKindOf(pick);
+  const flat = flatPlace(where);
+  if (!kind || !flat || !placeEl(where)?.isConnected) return; // the page was redrawn, and the place is gone
+  const component = mediaComponent(kind, pick);
+  // Into a cell of a data table it starts small, the height of a button:
+  // at its own size it would push the table off the page.
+  if (flat.kind === TABLE_CELL) Object.assign(component[MEDIA_FIELD[kind]], { dimMode: 'height', dimValue: 50, rounded: false });
+  const uuid = uuidOfComponent(component);
+  const op = where.beside
+    ? OPS.insertBeside([component], where.beside, where.side)
+    : OPS.insertComponents({ kind: flat.kind, uuid: flat.uuid }, flat.at, [component]);
+  pushOp(op, () => { select(uuid); reveal(uuid); });
+}
+
+// ── Menus on the rail ────────────────────────────────────────────────────────
+// A menu that asks what to add (which media, which file of the library) stands
+// where a block's own menu does: in the margin to the right of the thing it is
+// for, level with its top, on the page and scrolling with it. The page is
+// washed back round that thing, the contents list fades out, and a page with
+// no margin gives the menu a strip of ground (placeBlockMenu does the same
+// for a block's menu). One at a time.
+let rail = null;
+
+// What stays clear of the wash for `el` (window px): a block with the gap its
+// dashed line has, a yellow box with the block it is going into.
+function clearBox(el) {
+  let pad = PICK_PAD;
+  let radius = '8px';
+  let of = el;
+  if (el.matches('.mb-kb-capwait')) {
+    // The block it is going into (an admonition, a tab group, a grid) stays
+    // clear with it, as a block's menu's own thing does; one going straight
+    // into a section leaves only the box clear.
+    let host = el.parentElement?.closest('[data-mb-node]') ?? null;
+    if (host?.dataset.mbKind === 'tab') host = host.closest('[data-mb-kind="tabs"]') ?? host;
+    if (host?.dataset.mbKind === 'cell') host = host.closest('[data-mb-kind="grid"]') ?? host;
+    if (host && (isSectionEl(host) || !state.article.contains(host))) host = null;
+    if (host) of = host; else { pad = 0; radius = '10px'; }
+  }
+  const box = of.getBoundingClientRect();
+  return { left: box.left - pad, top: box.top - pad, width: box.width + pad * 2, height: box.height + pad * 2, radius };
 }
 
 /**
- * A question asked at a place on the page (`at`: page px), as the editor's
- * floating menu (floatMenu.js): a heading, then `groups` of pills
- * ({ title, items: [{ id, label, disabled? }] }). `onPick` gets the id picked;
- * Escape or a press anywhere else puts the question away unanswered.
+ * Stand `host` (a floating menu) on the rail beside the element `anchor()`
+ * gives (asked again at every placing: a redraw makes a new one). `least` is
+ * the width it is given even where the margin is narrower.
+ * @returns {{ place(): void, reveal(): void, close(): void }}
+ */
+function openRail(host, anchor, { least = BLOCK_MENU_MIN } = {}) {
+  rail?.close();
+  document.body.append(host);
+  const veil = createVeil();
+  // After the veil on the page: the strip lies over its wash and blur, under the menu.
+  const strip = document.createElement('div');
+  strip.className = 'mb-kb-menustrip';
+  strip.hidden = true;
+  document.body.append(strip);
+  host.hidden = false;
+  const place = () => {
+    const el = state ? anchor() : null;
+    if (!el?.isConnected) return;
+    const clear = clearBox(el);
+    const box = el.getBoundingClientRect();
+    const art = state.article.getBoundingClientRect();
+    const edge = Math.max(clear.left + clear.width, art.right - (parseFloat(getComputedStyle(state.article).paddingRight) || 0));
+    const vw = document.documentElement.clientWidth;
+    const room = Math.min(least, vw - BLOCK_MENU_EDGE * 2);
+    const left = Math.max(BLOCK_MENU_EDGE, Math.min(edge + BLOCK_MENU_GAP, vw - BLOCK_MENU_EDGE - room));
+    host.style.left = `${left + window.scrollX}px`;
+    host.style.top = `${box.top + window.scrollY}px`;
+    host.style.maxWidth = `${Math.min(MENU_MAX_WIDTH, vw - BLOCK_MENU_EDGE - left)}px`;
+    veil.show(clear, clear.radius);
+    const toc = document.querySelector('.md-sidebar--secondary');
+    const margin = !!toc && !toc.hidden && toc.getClientRects().length > 0;
+    strip.hidden = margin;
+    if (!margin) strip.style.left = `${Math.max(0, left - BLOCK_MENU_STRIP)}px`;
+  };
+  // Bring the thing and its menu into view: a menu opened at the end of the
+  // page hangs below the window.
+  const reveal = () => {
+    const el = anchor();
+    if (!el?.isConnected) return;
+    const view = menuView();
+    const a = el.getBoundingClientRect();
+    const m = host.getBoundingClientRect();
+    const top = Math.min(a.top, m.top);
+    const bottom = Math.max(a.bottom, m.bottom);
+    const by = bottom > view.bottom ? Math.min(bottom - view.bottom, top - view.top) : top < view.top ? top - view.top : 0;
+    if (Math.abs(by) < 2) return;
+    const calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollBy({ top: by, behavior: calm ? 'auto' : 'smooth' });
+  };
+  const me = {
+    place,
+    reveal,
+    close() {
+      if (rail === me) rail = null;
+      veil.remove();
+      strip.remove();
+      host.remove();
+      if (!rail) document.documentElement.classList.remove('mb-kb-rail-open');
+    },
+  };
+  rail = me;
+  document.documentElement.classList.add('mb-kb-rail-open'); // the page's contents list fades out (formsStyling.css)
+  place();
+  playIn(host);
+  return me;
+}
+
+/**
+ * A question asked on the rail beside the element `anchor()` gives, as the
+ * editor's floating menu (floatMenu.js): a heading, then `groups` of pills
+ * ({ title, items: [{ id, label, disabled?, opens? }] }). A pill with `opens`
+ * (more items) is no answer: it shows those on a line under it. `onPick` gets
+ * the id picked; Escape or a press anywhere else puts the question away
+ * unanswered (`onDismiss`).
  */
 let closeChoices = null;
-function openChoices(at, title, groups, onPick) {
+function openChoices(anchor, title, groups, onPick, onDismiss) {
   closeChoices?.();
   const host = menuHost('mb-kb-choices');
   host.setAttribute('role', 'menu');
@@ -4609,57 +4935,60 @@ function openChoices(at, title, groups, onPick) {
   head.className = 'mb-fm__title --top';
   head.textContent = title;
   host.append(head);
+  const pillFor = item => {
+    const pill = menuPill(item.label);
+    pill.setAttribute('role', 'menuitem');
+    pill.dataset.choice = item.id;
+    pill.disabled = !!item.disabled;
+    return pill;
+  };
   for (const g of groups) {
     const group = menuGroup(g.title);
-    // "Open a new tab" and "Reopen last tab" keep a line to themselves, above the tabs already open.
-    const opensTab = item => captureTabPick(item?.id)?.tabId === null;
-    g.items.forEach((item, i) => {
-      if (i && opensTab(g.items[i - 1]) && !opensTab(item)) group.row.append(menuBreak());
-      const pill = menuPill(item.label);
-      pill.setAttribute('role', 'menuitem');
-      pill.dataset.choice = item.id;
-      pill.disabled = !!item.disabled;
+    for (const item of g.items) {
+      const pill = pillFor(item);
       group.row.append(pill);
-    });
+      if (!item.opens) continue;
+      const more = menuRow();
+      more.classList.add('mb-kb-choices__more');
+      more.hidden = true;
+      more.append(...item.opens.map(pillFor));
+      group.el.append(more);
+      pill.setAttribute('aria-expanded', 'false');
+      pill.addEventListener('click', () => {
+        more.hidden = !more.hidden;
+        pill.setAttribute('aria-expanded', String(!more.hidden));
+        pill.classList.toggle('--on', !more.hidden);
+        if (!more.hidden) { more.querySelector('button')?.focus({ preventScroll: true }); stand.reveal(); }
+      });
+    }
     host.append(group.el);
   }
-  document.body.append(host);
-  const veil = createVeil();
-  const box = { left: at.left - window.scrollX, top: at.top - window.scrollY, width: at.width, height: at.height };
-  host.hidden = false;
-  host.style.maxWidth = `${menuMaxWidth(box.width)}px`;
-  host.style.left = '0px';
-  host.style.top = '0px';
-  const spot = placeAround({ left: box.left, top: box.top, bottom: box.top + box.height },
-    { w: host.offsetWidth, h: host.offsetHeight }, menuView(), { fallbackTop: box.top });
-  host.classList.toggle('--up', spot.up);
-  host.style.left = `${Math.round(spot.x + window.scrollX)}px`;
-  host.style.top = `${Math.round(spot.y + window.scrollY)}px`;
-  veil.show(box, '2px');
-  playIn(host);
+  const stand = openRail(host, anchor);
 
   const onDown = e => { if (!host.contains(e.target)) close(); };
   const onKey = e => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
     stepPills(host, e);
   };
-  const close = () => {
+  const close = (picked = false) => {
+    if (closeChoices !== close) return;
+    closeChoices = null;
     document.removeEventListener('mousedown', onDown, true);
     document.removeEventListener('keydown', onKey, true);
-    veil.remove();
-    host.remove();
-    if (closeChoices === close) closeChoices = null;
+    stand.close();
+    if (picked !== true) onDismiss?.();
   };
   closeChoices = close;
   document.addEventListener('mousedown', onDown, true);
   document.addEventListener('keydown', onKey, true);
   host.addEventListener('click', e => {
     const pill = e.target instanceof Element ? e.target.closest('[data-choice]') : null;
-    if (!pill || pill.disabled) return;
-    close();
+    if (!pill || pill.disabled || pill.hasAttribute('aria-expanded')) return;
+    close(true);
     onPick(pill.dataset.choice);
   });
   host.querySelector('button.mb-fm__pill:not(:disabled)')?.focus({ preventScroll: true });
+  stand.reveal();
 }
 
 // ── A new capture, taken on the webapp ───────────────────────────────────────
@@ -4730,6 +5059,7 @@ function endCaptureWait() {
   if (!state) return;
   state.captureWait = null;
   state.article.querySelector('.mb-kb-capwait')?.remove();
+  state.article.querySelectorAll('.mb-kb-cellover').forEach(el => el.classList.remove('mb-kb-cellover'));
   placeCaptureVeil();
 }
 
@@ -4772,9 +5102,17 @@ globalThis.document?.addEventListener('visibilitychange', () => {
 // another tab is taking it. Clicking it brings that tab back beside this one;
 // its red end calls the capture off. Drawn again after every redraw.
 function drawCaptureWait() {
+  drawCaptureBox();
+  drawMediaAsk();
+  rail?.place();
+}
+
+function drawCaptureBox() {
   const wait = state?.captureWait;
-  state?.article.querySelector('.mb-kb-capwait')?.remove();
+  state?.article.querySelector('.mb-kb-capwait:not(.mb-kb-mediaask)')?.remove();
+  state?.article.querySelectorAll('.mb-kb-cellover').forEach(el => el.classList.remove('mb-kb-cellover'));
   if (!wait) { placeCaptureVeil(); return; }
+
   const el = document.createElement('div');
   el.className = 'mb-kb-capwait';
   el.contentEditable = 'false';
@@ -4796,14 +5134,19 @@ function drawCaptureWait() {
     captureAsk('kbCaptureCancel', { token: wait.token });
   });
   const target = captureTarget(wait.target);
-  (target && slotFor(target) || pageEndPlace()).before(el);
+  // Going into a cell of a data table: the cell stays lit while the capture is
+  // awaited, and the box stands under the table.
+  const cell = target?.kind === TABLE_CELL ? tableCellEl(target.uuid) : null;
+  cell?.classList.add('mb-kb-cellover');
+  const table = cell?.closest('.mb-kb-leaf[data-mb-comp="table"]');
+  if (table) table.after(el); else (target && slotFor(target) || pageEndPlace()).before(el);
   placeCaptureVeil();
 }
 
 // Bring the placeholder into view (to the middle of the window) when it is
 // not wholly there: under the header, or off either end.
 function showCaptureWait() {
-  const el = state?.article.querySelector('.mb-kb-capwait');
+  const el = state?.article.querySelector('.mb-kb-capwait:not(.mb-kb-mediaask)');
   if (!el) return;
   const box = el.getBoundingClientRect();
   const header = document.querySelector('.md-header')?.getBoundingClientRect();
@@ -4819,19 +5162,11 @@ function showCaptureWait() {
 // over, or the live content is showing).
 let captureVeil = null;
 function placeCaptureVeil() {
-  const el = state?.captureWait ? state.article.querySelector('.mb-kb-capwait') : null;
+  const el = state?.captureWait ? state.article.querySelector('.mb-kb-capwait:not(.mb-kb-mediaask)') : null;
   if (!el) { captureVeil?.hide(); return; }
   captureVeil ??= createVeil({ yields: true });
-  // The block the capture is going into (an admonition, a tab group, a grid)
-  // stays clear with it, as a block's menu's own thing does; one going straight into
-  // a section leaves only the placeholder clear.
-  let host = el.parentElement?.closest('[data-mb-node]') ?? null;
-  if (host?.dataset.mbKind === 'tab') host = host.closest('[data-mb-kind="tabs"]') ?? host;
-  if (host?.dataset.mbKind === 'cell') host = host.closest('[data-mb-kind="grid"]') ?? host;
-  if (host && (isSectionEl(host) || !state.article.contains(host))) host = null;
-  const box = (host ?? el).getBoundingClientRect();
-  const pad = host ? PICK_PAD : 0;
-  captureVeil.show({ left: box.left - pad, top: box.top - pad, width: box.width + pad * 2, height: box.height + pad * 2 }, host ? '8px' : '10px');
+  const clear = clearBox(el);
+  captureVeil.show(clear, clear.radius);
 }
 
 // Where an awaited capture goes: the place it was asked for from, if that
@@ -4871,9 +5206,10 @@ function insertDeliveredCapture(wait, component) {
   const md = workingMd();
   const side = wait.beside && (wait.beside.beside.cell ? findOwner(md, 'cell', wait.beside.beside.cell) : findComponent(md, wait.beside.beside.block)) ? wait.beside : null;
   const op = side ? OPS.insertBeside([component], side.beside, side.side) : OPS.insertComponents({ kind: target.kind, uuid: target.uuid }, target.at, [component]);
+  const shown = component.cap.uuid;
   const added = pushOp(op, () => {
-    select(component.cap.uuid);
-    reveal(component.cap.uuid);
+    select(shown);
+    reveal(shown);
   });
   if (added) setStatus(state.status, 'Capture added', { tone: 'ok', hideAfter: 2200 });
   return added;
@@ -4937,71 +5273,115 @@ function lastSectionTarget() {
 
 function closePanel() {
   closePaste?.();
+  closePicker?.();
   const panel = state?.panel;
   if (!panel) return;
   state.panel = null;
   panel.el.remove();
 }
 
-// Resolves to the panel's body, or null when its place on the page is gone.
-function openPanel(anchor, title) {
-  closePanel();
-  if (deactivate() || !anchor?.isConnected) return null;
-  const el = document.createElement('div');
-  el.className = 'mb-kb-panel';
-  el.innerHTML = `<div class="mb-kb-panel__head"><strong></strong><button type="button" class="mb-kb-panel__close" aria-label="Close"><span class="more-buttons-icon">x</span></button></div><div class="mb-kb-panel__body"></div>`;
-  el.querySelector('strong').textContent = title;
-  el.querySelector('.mb-kb-panel__close').addEventListener('click', closePanel);
-  el.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePanel(); } });
-  // At a place's marker, or at the end of the page (above the tags row, or the
-  // foot), it goes before it; else after the thing it is for.
-  if (anchor.matches('.mb-kb-insert, .md-tags, .mb-kb-foot')) anchor.before(el); else anchor.after(el);
-  state.panel = { el };
-  el.scrollIntoView({ block: 'nearest' });
-  return el.querySelector('.mb-kb-panel__body');
-}
-
 const IMAGE_FILE_RE = /\.(png|svg|jpe?g|gif|webp)$/i;
 
+// Every file the library can put on a page: captures (light and dark pairs),
+// images and videos. A cell of a data table takes no video.
+const MEDIA_EXTS = [...new Set([...MEDIA_ACCEPT.image.exts, ...MEDIA_ACCEPT.video.exts])];
+// A lone dark half is nothing to pick.
+const pickable = nodes => nodes
+  .map(n => (n.kind === 'folder' ? { ...n, children: pickable(n.children) } : n))
+  .filter(n => (n.kind === 'folder' ? n.children.length : n.attrs['data-media-light'] || n.attrs['data-media-single']));
+
 /**
- * The media library, narrowed to one kind of file, drawn after `anchor`.
- * `onPick` gets { light, dark, single } repo paths.
+ * The media library as a menu on the rail beside the element `anchor()` gives
+ * (openRail), in the editor's floating menu look (floatMenu.js): what it is,
+ * the library's folders as pills (all of them: captures, images, videos and
+ * the rest), then the files of the one picked as a tree that can be searched.
+ * `onPick` gets { light, dark, single } repo paths and the kind of media that
+ * is (kbPageOps mediaKindOf); Escape or a press anywhere else puts it away
+ * with nothing picked (`onDismiss`). `cell`: for a cell of a data table.
  */
-async function openPicker(kind, anchor, onPick) {
-  const body = openPanel(anchor, `Choose ${kind === 'image' ? 'an' : 'a'} ${MEDIA_NOUN[kind]} from the library`);
-  if (!body) return;
-  const panel = state.panel;
-  body.innerHTML = '<p class="mb-kb-panel__note">Loading the media library…</p>';
+let closePicker = null;
+async function openPicker(anchor, onPick, { cell = false, onDismiss = null } = {}) {
+  closePanel();
+  closeChoices?.();
+  deactivate();
+  if (!state || !anchor()) { onDismiss?.(); return; }
+  const draft = state;
+  const host = menuHost('mb-kb-pickpop');
+  host.setAttribute('role', 'dialog');
+  host.setAttribute('aria-label', 'Choose media from the library');
+  const head = document.createElement('div');
+  head.className = 'mb-fm__title --top';
+  head.textContent = 'Media from the library';
+  const folders = menuGroup('Folder');
+  folders.el.hidden = true;
+  const tile = document.createElement('div');
+  tile.className = 'mb-kb-pickpop__tile';
+  tile.innerHTML = '<p class="mb-kb-panel__note">Loading the media library…</p>';
+  host.append(head, folders.el, tile);
+  const stand = openRail(host, anchor, { least: PICKER_MIN });
+  stand.reveal();
+
+  const onDown = e => { if (!host.contains(e.target)) close(); };
+  const onKey = e => {
+    if (e.key !== 'Escape') return;
+    // Escape empties a search first, as in any search field.
+    const search = e.target instanceof Element && e.target.matches('.mb-kb-search') && e.target.value ? e.target : null;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!search) { close(); return; }
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const close = (picked = false) => {
+    if (closePicker !== close) return;
+    closePicker = null;
+    document.removeEventListener('mousedown', onDown, true);
+    document.removeEventListener('keydown', onKey, true);
+    stand.close();
+    if (picked !== true) onDismiss?.();
+  };
+  closePicker = close;
+  document.addEventListener('mousedown', onDown, true);
+  document.addEventListener('keydown', onKey, true);
+  const open = () => closePicker === close && state === draft;
+
   let tabs;
   try {
     state.mediaPaths ??= listMediaPaths();
     const paths = await state.mediaPaths;
-    const { exts, shape } = MEDIA_ACCEPT[kind];
+    const exts = cell ? MEDIA_ACCEPT.image.exts : MEDIA_EXTS;
     tabs = groupMediaPaths(paths, MEDIA_ROOT)
       // The frozen system-update folder is for system updates alone. There a
-      // pick from any other folder is copied into it first (onFrozenPick).
-      .filter(group => group.key !== SU_DIR || (state.updates && kind === 'capture'))
-      .map(group => ({ ...group, nodes: buildMediaNodes(group.paths, { root: group.root, exts, shape }) }))
+      // capture picked from any other folder is copied into it first (onFrozenPick).
+      .filter(group => group.key !== SU_DIR || draft.updates)
+      .map(group => ({ ...group, nodes: pickable(buildMediaNodes(group.paths, { root: group.root, exts })) }))
       .filter(tab => tab.nodes.length);
   } catch (err) {
-    state.mediaPaths = null;
-    if (state.panel === panel) body.innerHTML = `<p class="mb-kb-panel__note">Could not load the media library: ${esc(err.message)}</p>`;
+    draft.mediaPaths = null;
+    if (open()) tile.innerHTML = `<p class="mb-kb-panel__note">Could not load the media library: ${esc(err.message)}</p>`;
     return;
   }
-  if (state.panel !== panel) return; // closed while loading
+  if (!open()) return; // put away while loading
   if (!tabs.length) {
-    body.innerHTML = `<p class="mb-kb-panel__note">The library has no ${MEDIA_NOUN[kind]}s yet. Add them from the Media Library on the webapp.</p>`;
+    tile.innerHTML = '<p class="mb-kb-panel__note">The library has no media yet. Add some from the Media Library on the webapp.</p>';
     return;
   }
 
   let current = tabs[0].key;
+  if (tabs.length > 1) {
+    for (const t of tabs) {
+      const pill = menuOption('radio', 'mb-kb-pick-folder', t.key, t.label);
+      pill.querySelector('input').checked = t.key === current;
+      folders.row.append(pill);
+    }
+    folders.el.hidden = false;
+    folders.row.addEventListener('change', e => { current = e.target.value; draw(); });
+  }
   const draw = () => {
     const tab = tabs.find(t => t.key === current);
-    body.innerHTML = (tabs.length > 1
-      ? `<div class="mb-kb-panel__tabs">${tabs.map(t => `<button type="button" class="mb-kb-panel__tab${t.key === current ? ' --active' : ''}" data-tab="${esc(t.key)}">${esc(t.label)}</button>`).join('')}</div>`
-      : '') + renderTree(tab.nodes, { emptyMessage: 'Nothing here.' });
+    tile.innerHTML = renderTree(tab.nodes, { emptyMessage: 'Nothing here.' });
     // A small preview on each image, loaded as it scrolls into view.
-    body.querySelectorAll('[data-kb-leaf]').forEach(leaf => {
+    tile.querySelectorAll('[data-kb-leaf]').forEach(leaf => {
       const path = leaf.dataset.mediaLight || leaf.dataset.mediaSingle;
       if (!path || !IMAGE_FILE_RE.test(path)) return;
       const img = document.createElement('img');
@@ -5011,24 +5391,25 @@ async function openPicker(kind, anchor, onPick) {
       img.src = assetCdnUrl(path);
       leaf.querySelector('.mb-kb-node-icon')?.replaceWith(img);
     });
-    body.querySelector('.mb-kb-search')?.focus({ preventScroll: true });
+    stand.reveal();
+    tile.querySelector('.mb-kb-search')?.focus({ preventScroll: true });
   };
-  body.addEventListener('input', e => {
-    const tree = body.querySelector('.mb-kb-tree');
+  tile.addEventListener('input', e => {
+    const tree = tile.querySelector('.mb-kb-tree');
     if (tree && e.target.closest?.('.mb-kb-search')) applySearch(tree, e.target.value);
   });
-  body.addEventListener('click', e => {
-    const tab = e.target.closest('[data-tab]');
-    if (tab) { current = tab.dataset.tab; draw(); return; }
+  tile.addEventListener('click', e => {
     const folder = e.target.closest('[data-kb-section]');
     if (folder) { folder.closest('.mb-kb-node')?.classList.toggle('--collapsed'); return; }
     const leaf = e.target.closest('[data-kb-leaf]');
     if (!leaf) return;
     const { mediaLight: light, mediaDark: dark, mediaSingle: single } = leaf.dataset;
-    closePanel();
     const pick = { light, dark, single };
-    if (kind === 'capture' && state.updates && needsFreezing(pick)) onFrozenPick(pick, onPick);
-    else onPick(pick);
+    const kind = mediaKindOf(pick);
+    if (!kind) return;
+    close(true);
+    if (kind === 'capture' && draft.updates && needsFreezing(pick)) onFrozenPick(pick, frozen => onPick(frozen, kind), onDismiss);
+    else onPick(pick, kind);
   });
   draw();
 }
@@ -5037,8 +5418,8 @@ async function openPicker(kind, anchor, onPick) {
 // the system update captures folder first, and the copy is the one used
 // (captureFreeze.js). The files go up now, like a new capture's do.
 let freezing = false;
-async function onFrozenPick(pick, onPick) {
-  if (freezing) return;
+async function onFrozenPick(pick, onPick, onFail) {
+  if (freezing) { onFail?.(); return; }
   const draft = state;
   freezing = true;
   setStatus(draft.status, 'Copying the capture to System update captures…', { busy: true });
@@ -5049,6 +5430,7 @@ async function onFrozenPick(pick, onPick) {
     setStatus(draft.status, '');
     onPick(frozen);
   } catch (err) {
+    onFail?.();
     if (state === draft) setStatus(draft.status, `Could not copy the capture: ${err.message}`, { tone: 'error', hideAfter: 7000 });
   } finally {
     freezing = false;
@@ -5248,7 +5630,7 @@ function onKeyDown(e) {
   }
   // The live content takes no edits: no save, undo or redo to reach for.
   if (state.liveView) {
-    if (e.key === 'Escape' && !inField(e.target)) clearPicked();
+    if (e.key === 'Escape' && !inField(e.target)) { if (state.slack) setSlack(false); else clearPicked(); }
     return;
   }
   if (mod && !e.shiftKey && !e.altKey && key === 's') {
@@ -5408,6 +5790,8 @@ function onArticleClick(e) {
     if (e.detail > 0) t.closest('button')?.blur();
     // Saying something, or where a dragged block is deleted: not offering to add.
     if (addNew.classList.contains('--note') || addNew.classList.contains('--delete') || state.bar.classList.contains('--wide')) return;
+    // A Slack message is being made: the card is what makes it.
+    if (state.slack) { copySlackPost(); return; }
     const item = t.closest('.mb-kb-addnew__item');
     if (item) { clickAddItem(item.dataset.add); return; }
     // Closed, the whole card opens it (Escape or a press elsewhere shuts it again).
@@ -5450,8 +5834,7 @@ function onArticleClick(e) {
   // places the caret, it does not fold the admonition or re-pick the tab.
   if (state.active && state.active.el.contains(t) && t.closest('summary, label')) e.preventDefault();
 
-  const cell = t.closest('[data-mb-edit="cell"]');
-  if (cell) state.cellAt = { uuid: cell.dataset.mbUuid, row: Number(cell.dataset.mbRow), col: Number(cell.dataset.mbCol) };
+  noteCell(t);
   // A click on nothing in particular lets go of the selection.
   select(nodeFor(t)?.dataset.mbNode ?? null);
 }

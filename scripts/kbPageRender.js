@@ -253,8 +253,16 @@ function tableHtml(ctx, tbl) {
   const align = i => (tbl.align?.[i] && tbl.align[i] !== 'none' ? ` style="text-align: ${escAttr(tbl.align[i])}"` : '');
   const cell = (tag, text, row, col) => {
     const media = parseCellMedia(text);
-    const edit = media.capture || media.image ? '' : editAttrs(tbl.uuid, 'cell', ` data-mb-row="${row}" data-mb-col="${col}"`);
-    return `<${tag}${align(col)}${edit}>${inlineHtml(ctx, text)}</${tag}>`;
+    // A media cell still says which cell it is (a capture or an image can be
+    // dropped on it), and what it holds is a block of its own there: selected,
+    // set, moved and deleted as one (kbPageOps.js TABLE_CELL).
+    const at = ` data-mb-row="${row}" data-mb-col="${col}"`;
+    const held = media.capture ?? media.image;
+    if (!held) return `<${tag}${align(col)}${editAttrs(tbl.uuid, 'cell', at)}>${inlineHtml(ctx, text)}</${tag}>`;
+    const inner = held.uuid && tbl.uuid
+      ? `<span class="mb-kb-cellmedia"${nodeAttrs(held.uuid, 'leaf', ` data-mb-comp="${media.capture ? 'capture' : 'image'}"`)}>${inlineHtml(ctx, text)}</span>`
+      : inlineHtml(ctx, text);
+    return `<${tag}${align(col)}${tbl.uuid ? ` data-mb-media-cell="${escAttr(tbl.uuid)}"${at}` : ''}>${inner}</${tag}>`;
   };
   const head = fit(tbl.header).map((h, i) => cell('th', h, -1, i)).join('');
   const rows = (tbl.rows ?? []).map((r, ri) => `<tr>${fit(r).map((c, i) => cell('td', c, ri, i)).join('')}</tr>`).join('');

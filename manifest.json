@@ -179,6 +179,7 @@
         "scripts/kbCode.js",
         "scripts/kbPageOps.js",
         "scripts/kbUpdates.js",
+        "scripts/kbSlackPost.js",
         "scripts/kbUpdateSide.js",
         "scripts/kbDatePicker.js",
         "scripts/kbPageDrag.js",

@@ -9,7 +9,7 @@ let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('  ok -', name); }
 
 const ids = items => items.map(i => i.id);
-const COMPONENTS = ['text', 'admonition', 'capture', 'tabs', 'table', 'image', 'video', 'button', 'navlinks', 'diagram', 'codeblock', 'paste'];
+const COMPONENTS = ['text', 'admonition', 'media', 'tabs', 'table', 'button', 'navlinks', 'diagram', 'codeblock', 'paste'];
 
 test('a guide: a section and every component, each clicked or dragged', () => {
   const items = addTrayItems();
@@ -23,6 +23,12 @@ test('a guide: a page title only while the page may be given one, after Text', (
   const items = addTrayItems({ pageTitle: true });
   assert.deepEqual(ids(items).slice(0, 3), ['section', 'text', 'pagetitle']);
   assert.equal(ids(addTrayItems({ pageTitle: false })).includes('pagetitle'), false);
+});
+
+test('a capture, an image and a video are one thing to add: Media, under the image icon', () => {
+  for (const items of [addTrayItems(), addTrayItems({ updates: true })]) {
+    assert.deepEqual(items.filter(i => ['media', 'capture', 'image', 'video'].includes(i.id)).map(i => [i.id, i.label, i.icon]), [['media', 'Media', 'image']]);
+  }
 });
 
 test('a guide with no section to add to offers only a section, to click', () => {
@@ -53,7 +59,7 @@ test('an update type reads back from its id; a component is not one', () => {
 });
 
 test('every component offered is one the editor can make or ask for', () => {
-  const asked = new Set(['text', 'pagetitle', 'capture', 'image', 'video', 'paste']); // typed, picked from the library, pasted
+  const asked = new Set(['text', 'pagetitle', 'media', 'paste']); // typed, picked from the library, pasted
   for (const id of COMPONENTS) assert.ok(asked.has(id) || newComponent(id), id);
 });
 

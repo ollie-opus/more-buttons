@@ -6557,14 +6557,16 @@ html.mb-kb-sliding .mb-kb-menustrip { display: none; }
 /* The page's contents list stands where the menu does: it fades out while the
    menu is open, and back when it closes. */
 html.mb-kb-host .md-sidebar--secondary { transition: opacity 0.18s ease, visibility 0s linear 0s; }
-html.mb-kb-menu-open .md-sidebar--secondary {
+html.mb-kb-menu-open .md-sidebar--secondary,
+html.mb-kb-rail-open .md-sidebar--secondary {
   opacity: 0;
   visibility: hidden;
   transition: opacity 0.18s ease, visibility 0s linear 0.18s;
 }
 @media (prefers-reduced-motion: reduce) {
   html.mb-kb-host .md-sidebar--secondary,
-  html.mb-kb-menu-open .md-sidebar--secondary { transition: none; }
+  html.mb-kb-menu-open .md-sidebar--secondary,
+  html.mb-kb-rail-open .md-sidebar--secondary { transition: none; }
 }
 /* A key is held and a click here would do something (Shift: select or move;
    Cmd / Ctrl: the menu): the pointer says so, whatever it is over. */
@@ -6745,6 +6747,16 @@ html.mb-kb-dragging .mb-kb-frame:not(.--bound) { display: none; }
   .mb-kb-ghost__card,
   .mb-kb-tabghost__face { transition: none; animation: none !important; }
 }
+/* A data-table cell that would take the capture or image being dragged
+   (kbPageDrag tableCellTarget), or that a capture being taken is going into. */
+html.mb-kb-host .md-typeset table:not([class]) th.mb-kb-cellover,
+html.mb-kb-host .md-typeset table:not([class]) td.mb-kb-cellover {
+  outline: 2px dashed var(--mb-edit);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--mb-edit) 14%, transparent);
+}
+/* What a cell holds is a block of its own there (kbPageRender tableHtml). */
+.mb-kb-cellmedia { display: inline-block; vertical-align: middle; max-width: 100%; }
 /* Between tab labels the line stands upright (kbPageDrag tabTarget). */
 .mb-kb-dropline.--upright {
   width: 3px;
@@ -7515,10 +7527,34 @@ html.mb-kb-editing .mb-kb-placeholder:not(.--filled) + .mb-kb-source {
 /* Joined to a side piece, the card keeps no line of its own on that side. */
 .mb-kb-foot.--save > .mb-kb-addnew.--note { border-right-color: transparent; }
 .mb-kb-foot.--picks > .mb-kb-addnew.--note { border-left-color: transparent; }
+/* On the live System Updates, while a Slack message is being made, the card
+   is back as what makes it ("Create slack message": kbPageEditor paintSlack). */
+.mb-kb-foot.--live.--slack > .mb-kb-addnew { display: grid; }
+/* ...and the foot is the full row the Add card has on a draft, not the
+   selection piece's own width. */
+.mb-kb-foot.--live.--slack { width: auto; margin-inline: 0; }
+/* An update has just gone into the message, or come out of it (kbPageEditor
+   slackPick): the card is washed in a colour that holds for a moment and then
+   drains away slowly, the editor's purple for one added and red for one taken
+   out. Nothing on the card moves. */
+@keyframes mb-kb-slack-wash {
+  0%, 25% { background-color: color-mix(in srgb, var(--wash) 24%, var(--foot-bg)); border-color: var(--wash); color: var(--wash); }
+}
+.mb-kb-foot.--slack > .mb-kb-addnew.--slack-add { --wash: var(--mb-edit, #9333ea); }
+.mb-kb-foot.--slack > .mb-kb-addnew.--slack-remove { --wash: #dc2626; }
+html[data-mb-theme="dark"] .mb-kb-foot.--slack > .mb-kb-addnew.--slack-remove { --wash: #f87171; }
+.mb-kb-foot.--slack > .mb-kb-addnew:is(.--slack-add, .--slack-remove) { animation: mb-kb-slack-wash 1.4s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .mb-kb-foot.--slack > .mb-kb-addnew:is(.--slack-add, .--slack-remove) { animation: none; }
+}
 /* The live content and Markdown view have no Add card, but a message still
    shows on it. */
 .mb-kb-foot.--live.--noting > .mb-kb-addnew,
 .mb-kb-foot.--bare.--noting > .mb-kb-addnew { display: grid; animation: mb-kb-note-swap 0.3s ease; }
+/* Whenever the card shows there, the foot is the full row it has on a draft:
+   the card is one width whatever it says. */
+.mb-kb-foot.--live.--noting,
+.mb-kb-foot.--bare.--noting { width: auto; margin-inline: 0; }
 /* Shift held with something selected: the card makes way and the
    selection's piece takes the whole row (but Save's), what it holds centred
    (.mb-kb-foot__picks). */
@@ -8127,6 +8163,23 @@ html[data-mb-theme="dark"] .mb-kb-upd-side__btn.--draft.--view { --mb-tint: #94a
 /* Beside an update being published: Cancel publish, alone on the left (amber). */
 .mb-kb-upd-side__btn.--cancel { --mb-tint: var(--mb-kb-draft-ink); --mb-tint-bg: var(--mb-kb-draft); transform: translateX(18px); }
 .mb-kb-upd-side__btn.--delete.--right { transform: translateX(-18px); }
+/* While a Slack message is being made from the live updates: Add to message
+   (the editor's purple) to the left, Remove from message (red) to the right.
+   The one that cannot be done for this update is greyed. */
+.mb-kb-upd-side__btn.--add { --mb-tint: var(--mb-edit, #9333ea); transform: translateX(18px); }
+.mb-kb-upd-side__btn.--remove { --mb-tint: #dc2626; transform: translateX(-18px); }
+html[data-mb-theme="dark"] .mb-kb-upd-side__btn.--add { --mb-tint: var(--mb-edit, #c084fc); }
+html[data-mb-theme="dark"] .mb-kb-upd-side__btn.--remove { --mb-tint: #f87171; }
+.mb-kb-upd-side.--on .mb-kb-upd-side__btn.--off { opacity: 0.32; pointer-events: none; }
+/* Their arrows point where the update goes: down to the card at the foot of
+   the page that makes the message, and back up out of it. */
+.mb-kb-upd-side__btn.--add:hover .mb-kb-upd-side__icon { transform: translateY(3px); }
+.mb-kb-upd-side__btn.--remove:hover .mb-kb-upd-side__icon { transform: translateY(-3px); }
+/* An update that is in the message: the editor's dashed purple line round it. */
+html.mb-kb-editing .md-typeset details[data-mb-update].mb-kb-slack-in {
+  outline: var(--mb-dash, 2px) dashed var(--mb-edit, #9333ea);
+  outline-offset: 4px;
+}
 .mb-kb-upd-side.--on .mb-kb-upd-side__btn {
   opacity: 1;
   visibility: visible;
@@ -8167,7 +8220,16 @@ html[data-mb-theme="dark"] .mb-kb-upd-side__btn.--draft.--view { --mb-tint: #94a
 .mb-kb-upd-side__btn.--spin { pointer-events: none; }
 .mb-kb-upd-side__btn.--spin .mb-kb-upd-side__icon { animation: more-buttons-spin 0.8s linear infinite; }
 .mb-kb-upd-side.--on .mb-kb-upd-side__btn.--dim { opacity: 0; pointer-events: none; }
+/* No margin wide enough for them (kbUpdateSide.js sets `mb-kb-upd-stack`):
+   they stand in a row over the update and slide up out of it. Every update
+   keeps the room for that row over it, so nothing moves on hover. */
+html.mb-kb-editing.mb-kb-upd-stack .md-typeset details[data-mb-update],
+html.mb-kb-editing.mb-kb-upd-stack .md-typeset .mb-kb-upd-ghost { margin-top: 52px; }
+html.mb-kb-editing.mb-kb-upd-stack .md-typeset .mb-kb-upd-ghost__body > details[data-mb-update] { margin-top: 0; }
+html.mb-kb-upd-stack .mb-kb-upd-side:not(.--on) .mb-kb-upd-side__btn,
+html.mb-kb-upd-stack .mb-kb-upd-side .mb-kb-upd-side__btn.--ghost:is(.--left, .--right) { transform: translateY(14px); }
 @media (prefers-reduced-motion: reduce) {
+  html.mb-kb-upd-stack .mb-kb-upd-side:not(.--on) .mb-kb-upd-side__btn { transform: none; }
   .mb-kb-upd-side__btn,
   .mb-kb-upd-side__icon { transition: none; }
   .mb-kb-upd-side__btn.--delete,
@@ -8356,6 +8418,34 @@ html[data-mb-theme="dark"] .mb-kb-upd-side__btn.--draft.--view { --mb-tint: #94a
   object-fit: contain;
   background-color: var(--mb-bg-disabled);
 }
+/* The media library, to pick a file from (kbPageEditor openPicker): a floating
+   menu like the rest, whose last piece is a tile holding the folder's files as
+   a tree under its search. The tile is the one solid thing in a menu: a tree
+   needs ground to be read on. */
+.mb-fm.mb-kb-pickpop { width: 460px; max-width: calc(100vw - 16px); align-items: stretch; }
+/* "Open existing tab" (the Media menu, kbPageEditor openChoices): the webapp
+   tabs open now, on a line of their own under the pill that shows them. */
+.mb-kb-choices__more { margin-top: 6px; }
+/* "Inserting media": the yellow box where the media being chosen will go. Its
+   icon is still (nothing is on its way yet), its second line says what to do. */
+.mb-kb-mediaask .mb-kb-capwait__main:disabled { opacity: 1; }
+.mb-kb-pickpop__tile {
+  pointer-events: auto;
+  box-sizing: border-box;
+  max-height: min(430px, 52vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  border-radius: 16px;
+  background-color: var(--page);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 9px 20px -6px rgba(0, 0, 0, 0.3);
+}
+.mb-fm.--fresh .mb-kb-pickpop__tile { animation: mb-fm-in 0.16s ease-out both; }
+.mb-fm.--fresh.--up .mb-kb-pickpop__tile { animation-name: mb-fm-in-up; }
+.mb-kb-pickpop__tile .mb-kb-search { border-radius: 999px; padding-left: 12px; font-size: 13px; }
+.mb-kb-pickpop__tile .mb-kb-search:focus { border-color: var(--on); box-shadow: 0 0 0 2px color-mix(in srgb, var(--on) 30%, transparent); outline: none; }
 /* The paste box: a popup in the menus' look, where the menu it was picked from stood. */
 .mb-popup-menu.mb-kb-pastepop { width: 620px; max-width: calc(100vw - 16px); padding: 12px; box-sizing: border-box; }
 .mb-kb-pastepop .mb-kb-panel__paste { height: min(380px, 50vh); min-height: 120px; }

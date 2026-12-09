@@ -41,6 +41,7 @@ import { componentCommit, componentKindLabel, reorderCommit, sectionParentTitle 
 import { normalizeForSave, markerFor, tokenizeAnnotatedCode, serializeTokens, DEFAULT_CODE_LANGUAGE } from './codeAnnotations.js';
 import { TEXT_KIND, EMPTY_TEXT, readBlocks, readPageTitle, pageTitleBody, PAGE_TITLE_LINES_RE } from './kbPageRender.js';
 import { capturePresetShape } from './capturePresets.js';
+import { parseCellMedia, serializeCellCapture, serializeCellImage } from './dataTables.js';
 import { readFrontmatterIcon, readFrontmatterTags, readFrontmatterHide, applyPageSettingsFrontmatter } from './frontmatter.js';
 import { splitAudience, composeTags } from './audienceTags.js';
 import { UPDATES_KIND, UPDATES_ROOT, updateComponents, joinUpdateTitle } from './kbUpdates.js';
@@ -68,6 +69,68 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const gone = (what = 'part of the page') =>
   new Error(`The ${what} you changed is no longer in the draft. Someone may have removed it.`);
 
+// ── Captures and images in the cells of a data table ─────────────────────────
+// A cell of a data table is text, or one capture / image written on the
+// cell's one line (dataTables.js). Such a cell is a container too, of at most
+// that one block, so what it holds is found, changed, moved and deleted like
+// any other block. Its identity is its table's with where it is in it. The
+// cell's line keeps the files and the size and nothing else: corner rounding
+// and a swapped theme are read back as a capture's size has them by default.
+
+export const TABLE_CELL = 'table-cell';
+/** `row` -1 is the header row. */
+export const tableCellId = (uuid, row, col) => `${uuid}@${row},${col}`;
+export function parseTableCellId(id) {
+  const m = /^(.+)@(-?\d+),(\d+)$/.exec(String(id ?? ''));
+  return m ? { uuid: m[1], row: Number(m[2]), col: Number(m[3]) } : null;
+}
+const cellOf = (tbl, row, col) => (row < 0 ? tbl.header?.[col] : tbl.rows?.[row]?.[col]);
+const hasCell = (tbl, row, col) => col >= 0 && col < (tbl.align?.length ?? 0) && row >= -1 && row < (tbl.rows?.length ?? 0);
+
+/** What a cell's text holds as a block: a capture, an image, or null (words, or nothing). */
+export function cellBlock(text) {
+  const { capture, image } = parseCellMedia(text ?? '');
+  if (capture) return { kind: 'capture', cap: { ...capture, rounded: capture.dimMode !== 'height', inversed: false } };
+  if (image) return { kind: 'image', img: { ...image, rounded: false } };
+  return null;
+}
+const cellLine = block => (block?.kind === 'capture' ? serializeCellCapture({ ...block.cap, uuid: block.cap.uuid ?? generateUUID() })
+  : block?.kind === 'image' ? serializeCellImage({ ...block.img, uuid: block.img.uuid ?? generateUUID() }) : '');
+
+function* walkTable(tbl) {
+  if (!tbl?.uuid) return;
+  const rows = [[-1, tbl.header ?? []], ...(tbl.rows ?? []).map((r, i) => [i, r])];
+  for (const [row, cells] of rows) {
+    for (let col = 0; col < cells.length; col++) {
+      const component = cellBlock(cells[col]);
+      if (component && uuidOfComponent(component)) yield { component, container: { kind: TABLE_CELL, uuid: tableCellId(tbl.uuid, row, col) }, index: 0 };
+    }
+  }
+}
+
+function readTableCell(md, id) {
+  const at = parseTableCellId(id);
+  const tbl = at && findComponent(md, at.uuid)?.component.tbl;
+  if (!tbl || !hasCell(tbl, at.row, at.col)) return null;
+  const block = cellBlock(cellOf(tbl, at.row, at.col));
+  return { description: '', components: block ? [block] : [] };
+}
+
+// The cell takes the first capture or image of `blocks`. Given none it is
+// emptied, unless it holds words: those are not a block of the cell's.
+function writeTableCell(md, id, blocks) {
+  const at = parseTableCellId(id);
+  const hit = at && findComponent(md, at.uuid);
+  const tbl = hit?.component.tbl;
+  if (!tbl || !hasCell(tbl, at.row, at.col)) throw gone('table cell');
+  const block = blocks.find(c => c.kind === 'capture' || c.kind === 'image');
+  const was = String(cellOf(tbl, at.row, at.col) ?? '');
+  if (!block && was.trim() && !cellBlock(was)) return md;
+  const next = clone(hit.component);
+  TABLE.setCell(next.tbl, at.row, at.col, cellLine(block));
+  return replaceAt(md, hit, next);
+}
+
 // ── Reading the page ─────────────────────────────────────────────────────────
 
 function* walkList(components, container) {
@@ -84,6 +147,8 @@ function* walkList(components, container) {
       for (const cell of component.grid.cells ?? []) {
         yield* walkList(parseBody(cell.body).components, { kind: TEXT_KIND.cell, uuid: cell.uuid });
       }
+    } else if (component.kind === 'table') {
+      yield* walkTable(component.tbl);
     }
   }
 }
@@ -133,6 +198,7 @@ export function readContainer(md, { kind, uuid }) {
   if (kind === TEXT_KIND.tab) return tabContainerExists(md, uuid) ? whole(readTabComponents(md, uuid)) : null;
   if (kind === TEXT_KIND.cell) return gridCellExists(md, uuid) ? whole(readGridCellComponents(md, uuid)) : null;
   if (kind === UPDATES_KIND) return { description: '', components: updateComponents(md) };
+  if (kind === TABLE_CELL) return readTableCell(md, uuid);
   return null;
 }
 
@@ -142,6 +208,7 @@ export function readContainer(md, { kind, uuid }) {
  * so a caller can hand back what readContainer gave it.
  */
 export function writeContainer(md, { kind, uuid }, _description, blocks) {
+  if (kind === TABLE_CELL) return writeTableCell(md, uuid, blocks);
   const text = '';
   const components = writeBlocks(blocks);
   if (kind === TEXT_KIND.section) {
@@ -426,13 +493,47 @@ export function mediaFiles(kind, pick) {
   return { lightFilename: assetName(pick.light || pick.single), darkFilename: paired ? assetName(pick.dark) : null, single: !paired };
 }
 
-/** A capture / image / video component for a media library pick, at its natural size. */
+const VIDEO_FILE_RE = /\.(mp4|webm|mov|m4v)$/i;
+
+/**
+ * What a media library pick ({ light, dark, single } repo paths) is: a video
+ * by its file type, else a capture when it is a light and dark pair, else an
+ * image. Null for a pick that names no file to show (a lone dark half).
+ */
+export function mediaKindOf(pick) {
+  const file = pick?.light || pick?.single;
+  if (!file) return null;
+  if (VIDEO_FILE_RE.test(file)) return 'video';
+  return pick.light ? 'capture' : 'image';
+}
+
+/**
+ * A capture / image / video component for a media library pick. Each starts
+ * as the Auto size preset (capturePresets.js): its own size, corners rounded.
+ */
 export function mediaComponent(kind, pick) {
   const uuid = generateUUID();
   const files = mediaFiles(kind, pick);
-  if (kind === 'image') return { kind, img: { uuid, ...files, dimMode: 'none', dimValue: null, rounded: false } };
-  if (kind === 'capture') return { kind, cap: { uuid, ...files, ...capturePresetShape('auto'), inversed: false } };
-  return { kind: 'video', vid: { uuid, ...files, dimMode: 'none', dimValue: null, inversed: false, rounded: false, playback: 'animation' } };
+  const auto = capturePresetShape('auto');
+  if (kind === 'image') return { kind, img: { uuid, ...files, ...auto } };
+  if (kind === 'capture') return { kind, cap: { uuid, ...files, ...auto, inversed: false } };
+  return { kind: 'video', vid: { uuid, ...files, ...auto, inversed: false, playback: 'animation' } };
+}
+
+/**
+ * The component a piece of media becomes when another file is chosen for it
+ * (`pick`, of `kind`: mediaKindOf). It keeps its identity, its size and its
+ * corners; a file of another kind makes it that kind of component.
+ */
+export function swapMedia(component, kind, pick) {
+  const KEYS = { capture: 'cap', image: 'img', video: 'vid' };
+  const was = component[KEYS[component.kind]];
+  if (component.kind === kind) { Object.assign(was, mediaFiles(kind, pick)); return component; }
+  const next = mediaComponent(kind, pick);
+  const now = next[KEYS[kind]];
+  Object.assign(now, { uuid: was.uuid, dimMode: was.dimMode ?? 'none', dimValue: was.dimValue ?? null, rounded: !!was.rounded });
+  if ('inversed' in now && (kind === 'capture' || now.darkFilename)) now.inversed = !!was.inversed;
+  return next;
 }
 
 // ── Table and code block edits (they mutate the component they are given) ────

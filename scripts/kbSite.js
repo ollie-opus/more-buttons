@@ -322,9 +322,10 @@ function openEditLog(page, btn) {
  * One more of the theme's icon buttons beside the title (the control
  * "Switch to edit mode" is). They float right, so the last one added sits furthest
  * right. `cls` names it: there is never a second one of the same name.
- * @param {{cls: string, icon: string, title: string, onClick: (btn: HTMLElement) => void, popup?: boolean}} spec
+ * @param {{cls: string, icon?: string, svg?: string, title: string, onClick: (btn: HTMLElement) => void, popup?: boolean}} spec
+ *   `svg`: the icon's own markup, in place of a bundled one named by `icon`
  */
-export function injectPageButton(doc, { cls, icon, title, onClick, popup = false }) {
+export function injectPageButton(doc, { cls, icon, title, onClick, popup = false, svg = '' }) {
   const article = doc.querySelector(ARTICLE);
   if (!article || article.querySelector('.' + cls)) return null;
   const a = doc.createElement('a');
@@ -344,7 +345,8 @@ export function injectPageButton(doc, { cls, icon, title, onClick, popup = false
   // every redraw of the editor, and whatever is placed from one of its buttons
   // straight after (the Page settings menu, from the cog) needs the others at
   // their full width, or it lands to the right of where the cog comes to rest.
-  const now = lucideSvg(icon);
+  // `svg`: an icon of the caller's own, for one the bundled set does not have.
+  const now = svg || lucideSvg(icon);
   if (now) a.innerHTML = now;
   else Promise.resolve().then(() => getLucideSvgMarkup(icon)).then(svg => { if (svg) a.innerHTML = svg; }).catch(() => {});
   return a;

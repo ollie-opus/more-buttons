@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { captureTabLabel, captureChoiceGroups, captureTabChoices, captureTabPick, deliveredCaptureComponent } from '../scripts/kbCaptureTabs.js';
+import { captureTabLabel, mediaChoiceGroups, captureTabChoices, EXISTING_TAB, LIBRARY_PICK, captureTabPick, deliveredCaptureComponent } from '../scripts/kbCaptureTabs.js';
 
 globalThis.window = { sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } };
 const { planColdExit } = await import('../scripts/captureMode.js');
@@ -33,30 +33,37 @@ test('a long title is cut to fit the menu', () => {
   assert.ok(label.endsWith('…'));
 });
 
-test('Capture asks where: a new capture (new tab, last tab, open tabs) or one from the library', () => {
-  const [create, library] = captureChoiceGroups(TABS);
+test('Media asks where: a new capture (new tab, last tab, the open tabs behind a pill) or a file from the library', () => {
+  const [create, library] = mediaChoiceGroups(TABS);
   assert.equal(create.title, 'Create a new capture');
   assert.deepEqual(create.items, [
     { id: 'capture-tab:new', label: 'Open a new tab' },
     { id: 'capture-tab:last', label: 'Reopen last tab', disabled: true },
-    { id: 'capture-tab:11', label: 'Sites · Opus' },
-    { id: 'capture-tab:12', label: '/admin/users/4' },
+    { id: EXISTING_TAB, label: 'Open existing tab', opens: [
+      { id: 'capture-tab:11', label: 'Sites · Opus' },
+      { id: 'capture-tab:12', label: '/admin/users/4' },
+    ] },
   ]);
-  assert.deepEqual(library.items, [{ id: 'capture', label: 'Add from library' }]);
+  assert.equal(library.title, 'Existing media');
+  assert.deepEqual(library.items, [{ id: LIBRARY_PICK, label: 'Add from library' }]);
 });
 
-test('with no webapp tab open there are only the two new-tab choices', () => {
-  const rows = [{ id: 'capture-tab:new', label: 'Open a new tab' }, { id: 'capture-tab:last', label: 'Reopen last tab', disabled: true }];
-  assert.deepEqual(captureChoiceGroups([])[0].items, rows);
-  assert.deepEqual(captureChoiceGroups()[0].items, rows);
+test('with no webapp tab open "Open existing tab" is there, disabled', () => {
+  for (const groups of [mediaChoiceGroups([]), mediaChoiceGroups()]) {
+    assert.deepEqual(groups[0].items[2], { id: EXISTING_TAB, label: 'Open existing tab', opens: [], disabled: true });
+  }
 });
 
 test('"Reopen last tab" stands after "Open a new tab", enabled once there is a last capture', () => {
-  assert.deepEqual(captureChoiceGroups(TABS, true)[0].items.slice(0, 2), [
+  assert.deepEqual(mediaChoiceGroups(TABS, true)[0].items.slice(0, 2), [
     { id: 'capture-tab:new', label: 'Open a new tab' },
     { id: 'capture-tab:last', label: 'Reopen last tab' },
   ]);
-  assert.deepEqual(captureChoiceGroups([], true)[0].items.map(i => i.id), ['capture-tab:new', 'capture-tab:last']);
+});
+
+test('neither the pill that shows the tabs nor the library is a tab pick', () => {
+  assert.equal(captureTabPick(EXISTING_TAB), null);
+  assert.equal(captureTabPick(LIBRARY_PICK), null);
 });
 
 test('every tab row picks its own tab; other ids are not capture picks', () => {

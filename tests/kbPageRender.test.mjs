@@ -182,7 +182,7 @@ test('code blocks: drawn as the live page, markers as bubbles; a media cell is n
   assert.doesNotMatch(out, /mb-kb-annotations/, 'an annotation with a marker is in its bubble, not listed');
   const numbered = render(['# T', span('h'), '', span('n'), '```bash linenums="4"', 'a', 'b', '```', ''].join('\n')).html;
   assert.match(numbered, /<pre data-mb-hl="" data-mb-linenums="4"><span class="mb-kb-code-nums" aria-hidden="true">4\n5<\/span><code /);
-  assert.match(out, /<td style="text-align: left"><img alt="" src="\/assets\/media\/buttons\/save\.svg"><\/td><td style="text-align: left" data-mb-edit="cell" data-mb-uuid="tb" data-mb-row="0" data-mb-col="1">text<\/td>/);
+  assert.match(out, /<td style="text-align: left" data-mb-media-cell="tb" data-mb-row="0" data-mb-col="0"><img alt="" src="\/assets\/media\/buttons\/save\.svg"><\/td><td style="text-align: left" data-mb-edit="cell" data-mb-uuid="tb" data-mb-row="0" data-mb-col="1">text<\/td>/);
 });
 
 test('every rendered node is one the editors can address (same index as the form editor)', () => {

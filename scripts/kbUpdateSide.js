@@ -19,11 +19,28 @@
  *
  * It takes the update off the live page and puts it back in the drafts.
  *
+ * While a Slack message is being put together from the live updates (`slack`),
+ * the live pair is instead:
+ *
+ *     ↓ Add to message   [ the update ]   Remove from message ↑
+ *
+ * Their arrows point down and up, not away: the message is made on the card at
+ * the foot of the page, so adding sends the update down to it and removing
+ * takes it back up. Only the one that can be done stands out: the other is
+ * greyed (`inMessage`).
+ *
  * They slide out of the update into the empty margin while the pointer is on
  * the update or anything inside it (the editor decides that). Delete asks once more in the
  * button before it runs. While either runs, its button shows a spinner and
  * holds its place; when it has succeeded the editor slides the update off the
  * page the way its button points (slideOut).
+ *
+ * Where the margin either side of the updates is too narrow to hold them (a
+ * small window, or the page sharing it with a capture's tab), they stand in a
+ * row over the update instead, the left one at its left corner and the right
+ * one at its right, and slide up out of it. `mb-kb-upd-stack` on <html> says
+ * so: the stylesheet opens the room over every update for that row, so
+ * nothing moves when the pointer comes onto one.
  *
  * Placed in page px on <body>, like a block's menu. Needs a DOM.
  */
@@ -32,6 +49,16 @@ import { getLucideSvgMarkup } from './lucideIcons.js';
 
 const GAP = 14;          // px between the update and a button
 const EDGE = 8;          // px a button keeps inside the window
+const NEED = 240;        // px of margin a side must have for its button, whatever it says at the time
+const LIFT = 6;          // px between the row over an update and the update
+const STACK_CLASS = 'mb-kb-upd-stack';
+
+/**
+ * Do the buttons stand over the update (true) or either side of it?
+ * @param {{left: number, right: number}} box the update, in window px
+ * @param {number} vw the window's width
+ */
+export const sideStacks = (box, vw) => box.left < NEED || vw - box.right < NEED;
 const CONFIRM_MS = 4000; // how long "Confirm delete?" waits for its second click
 
 const LABELS = {
@@ -39,6 +66,8 @@ const LABELS = {
   publish: { idle: 'Push to live', busy: 'Pushing to live…' },
   draft: { idle: 'Clone to draft', view: 'View draft', busy: 'Cloning to draft…' },
   cancel: { idle: 'Cancel publish', busy: 'Cancelling…' },
+  add: { idle: 'Add to message' },
+  remove: { idle: 'Remove from message' },
 };
 
 /**
@@ -52,8 +81,12 @@ const LABELS = {
  * @param {boolean} [o.pending] beside an update being published: Cancel publish to the left, nothing to the right
  * @param {boolean} [o.live] the live content's pair: Clone to draft to the left, Delete from live to the right
  * @param {(uuid: string) => boolean} [o.hasDraft] live only: the update is in the drafts already
+ * @param {boolean} [o.slack] a Slack message is being made: Add to message to the left, Remove from message to the right
+ * @param {(uuid: string) => void} [o.onAdd]
+ * @param {(uuid: string) => void} [o.onRemove]
+ * @param {(uuid: string) => boolean} [o.inMessage] slack only: the update is in the message already
  */
-export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, onCancel, hasDraft, live = false, pending = false }) {
+export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, onCancel, onAdd, onRemove, hasDraft, inMessage, live = false, pending = false, slack = false }) {
   const el = document.createElement('div');
   el.className = 'mb-kb-upd-side';
   // `iconFirst`: the button stands to the update's left, its arrow pointing away.
@@ -72,15 +105,15 @@ export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, o
   };
   // `del` is the button on the left and `pub` the one on the right, whatever each does.
   // `pending` has no button on the right.
-  const del = make(pending ? 'cancel' : live ? 'draft' : 'delete', true);
-  const pub = pending ? null : make(live ? 'delete' : 'publish', false);
+  const del = make(slack ? 'add' : pending ? 'cancel' : live ? 'draft' : 'delete', true);
+  const pub = pending ? null : make(slack ? 'remove' : live ? 'delete' : 'publish', false);
   const parts = pub ? [del, pub] : [del];
   document.body.append(el);
 
-  const icons = { left: '', right: '', spinner: '' };
+  const icons = { left: '', right: '', spinner: '', down: '', up: '' };
   const paint = part => {
     const busy = state.busy === part.act;
-    part.icon.innerHTML = busy ? icons.spinner : part.iconFirst ? icons.left : icons.right;
+    part.icon.innerHTML = busy ? icons.spinner : part.act === 'add' ? icons.down : part.act === 'remove' ? icons.up : part.iconFirst ? icons.left : icons.right;
     part.btn.classList.toggle('--spin', busy);
     const words = LABELS[part.act];
     const drafted = part.act === 'draft' && !!state.uuid && !!hasDraft?.(state.uuid);
@@ -88,12 +121,15 @@ export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, o
     part.btn.classList.toggle('--view', drafted); // going to a draft that exists is no action: it is drawn neutral
     part.btn.classList.toggle('--confirm', part.act === 'delete' && state.confirming && !busy);
     part.btn.classList.toggle('--dim', !!state.busy && !busy);
-    part.btn.disabled = !!state.busy;
+    // Adding what is in the message already, or removing what is not: greyed.
+    const off = !!inMessage && !!state.uuid && (part.act === 'add') === !!inMessage(state.uuid);
+    part.btn.classList.toggle('--off', off);
+    part.btn.disabled = !!state.busy || off;
   };
   const paintAll = () => { parts.forEach(paint); place(); };
-  Promise.all([getLucideSvgMarkup('arrow-left'), getLucideSvgMarkup('arrow-right'), getLucideSvgMarkup('loader-circle')])
-    .then(([left, right, spinner]) => {
-      Object.assign(icons, { left: left || '', right: right || '', spinner: spinner || '' });
+  Promise.all(['arrow-left', 'arrow-right', 'loader-circle', 'arrow-down', 'arrow-up'].map(name => getLucideSvgMarkup(name)))
+    .then(([left, right, spinner, down, up]) => {
+      Object.assign(icons, { left: left || '', right: right || '', spinner: spinner || '', down: down || '', up: up || '' });
       paintAll();
     }).catch(() => {});
 
@@ -109,16 +145,38 @@ export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, o
 
   function place() {
     const node = state.uuid ? nodeOf(state.uuid) : null;
-    if (!node) { el.classList.remove('--on'); return; }
+    if (!node) {
+      el.classList.remove('--on');
+      // The room over the updates follows the window even with no button out.
+      const any = document.querySelector('[data-mb-update]');
+      if (any) document.documentElement.classList.toggle(STACK_CLASS, sideStacks(any.getBoundingClientRect(), document.documentElement.clientWidth));
+      return;
+    }
     const box = node.getBoundingClientRect();
     const title = node.querySelector(':scope > summary, :scope > .admonition-title')?.getBoundingClientRect() ?? box;
     const bh = del.btn.offsetHeight;
     const { top: viewTop } = view();
+    const vw = document.documentElement.clientWidth;
+    // Every update is as wide as the next: one of the page's own decides for them all.
+    const probe = (document.querySelector('[data-mb-update]') ?? node).getBoundingClientRect();
+    const stacked = sideStacks(probe, vw);
+    document.documentElement.classList.toggle(STACK_CLASS, stacked);
+    if (stacked) {
+      // In the room the stylesheet keeps over the update. An update being
+      // published has its note there: its one button takes the right corner.
+      const y = box.top - LIFT - bh;
+      const only = !pub;
+      del.btn.style.left = `${(only ? box.right - del.btn.offsetWidth : box.left) + window.scrollX}px`;
+      del.btn.style.top = `${y + window.scrollY}px`;
+      if (!pub) return;
+      pub.btn.style.left = `${box.right - pub.btn.offsetWidth + window.scrollX}px`;
+      pub.btn.style.top = `${y + window.scrollY}px`;
+      return;
+    }
     // Level with the title; once that has scrolled away, they come down the
     // page with the window, as far as the update goes.
     const level = title.top + (title.height - bh) / 2;
     const y = Math.max(box.top, Math.min(Math.max(level, viewTop + EDGE), box.bottom - bh));
-    const vw = document.documentElement.clientWidth;
     const left = Math.max(EDGE, box.left - GAP - del.btn.offsetWidth);
     del.btn.style.left = `${left + window.scrollX}px`;
     del.btn.style.top = `${y + window.scrollY}px`;
@@ -148,7 +206,7 @@ export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, o
     }
   }
 
-  const RUN = { delete: onDelete, publish: onPublish, draft: onDraft, cancel: onCancel };
+  const RUN = { delete: onDelete, publish: onPublish, draft: onDraft, cancel: onCancel, add: onAdd, remove: onRemove };
   for (const part of parts) {
     part.btn.addEventListener('click', () => {
       if (state.busy || !state.uuid) return;
@@ -163,6 +221,7 @@ export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, o
       const uuid = state.uuid;
       unconfirm();
       RUN[part.act]?.(uuid);
+      if (inMessage) paintAll(); // the message changed: the other button is the live one now
     });
   }
   // A press on a button must not take the caret out of the text being edited
@@ -194,7 +253,7 @@ export function attachUpdateSide({ nodeOf, view, onDelete, onPublish, onDraft, o
         el.classList.remove('--on');
       }
       state.uuid = uuid;
-      if (hasDraft) paintAll(); // what the left button says depends on the update
+      if (hasDraft || inMessage) paintAll(); // what the buttons say, or which is live, depends on the update
       else place();
       if (moving) {
         void el.offsetWidth; // the tucked-in start is taken up before the slide out begins

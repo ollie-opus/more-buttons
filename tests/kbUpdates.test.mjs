@@ -271,3 +271,56 @@ test('an update being published is drawn in its place, with nothing to edit or p
 });
 
 console.log(`\n${passed} passed`);
+
+// ── The live page's order: newest release first, whatever was pushed last ──
+
+const liveUpd = (uuid, title, iso) => ({ type: 'improvement', title, date: iso, description: `About ${title}.`, uuid });
+const liveOrder = md => parseUpdateBlocks(md).map(u => u.uuid);
+const LIVE_HEAD = '# System Updates\n\n## 2026\n\n---\n\n';
+
+test('an update pushed to live stands by its date of release within its month, not by when it was pushed', () => {
+  let md = LIVE_HEAD;
+  md = insertUpdateIntoMarkdown(md, liveUpd('c', 'Contractors', '2026-10-20'));
+  md = insertUpdateIntoMarkdown(md, liveUpd('l', 'Line management', '2026-10-06'));
+  assert.deepEqual(liveOrder(md), ['c', 'l']);
+  md = insertUpdateIntoMarkdown(md, liveUpd('m', 'Middle', '2026-10-13'));
+  assert.deepEqual(liveOrder(md), ['c', 'm', 'l']);
+  md = insertUpdateIntoMarkdown(md, liveUpd('o', 'Oldest', '2026-10-01'));
+  md = insertUpdateIntoMarkdown(md, liveUpd('s', 'Same day as Middle', '2026-10-13'));
+  assert.deepEqual(liveOrder(md), ['c', 's', 'm', 'l', 'o']);
+  // An older month below is left alone, with a blank line kept before its heading.
+  md = insertUpdateIntoMarkdown(md, liveUpd('p', 'September', '2026-09-30'));
+  md = insertUpdateIntoMarkdown(md, liveUpd('z', 'Last of October', '2026-09-30'.replace('09-30', '10-01')));
+  assert.deepEqual(liveOrder(md), ['c', 's', 'm', 'l', 'z', 'o', 'p']);
+  assert.match(md, /\n\n### September 2026\n\n\?\?\? /);
+  assert.equal(md.includes('\n\n\n'), false);
+  assert.equal(md.endsWith('\n'), true);
+});
+
+test('an update pushed again keeps its place when it is in order, and moves when its date says so', () => {
+  let md = LIVE_HEAD;
+  for (const u of [liveUpd('a', 'A', '2026-10-20'), liveUpd('b', 'B', '2026-10-13'), liveUpd('b2', 'B2', '2026-10-13'), liveUpd('d', 'D', '2026-09-02')]) md = insertUpdateIntoMarkdown(md, u);
+  assert.deepEqual(liveOrder(md), ['a', 'b2', 'b', 'd']);
+  // Same date: where it was.
+  md = insertUpdateIntoMarkdown(md, liveUpd('b', 'B reworded', '2026-10-13'));
+  assert.deepEqual(liveOrder(md), ['a', 'b2', 'b', 'd']);
+  assert.match(md, /B reworded/);
+  // A new date in the same month: moved.
+  md = insertUpdateIntoMarkdown(md, liveUpd('b', 'B', '2026-10-25'));
+  assert.deepEqual(liveOrder(md), ['b', 'a', 'b2', 'd']);
+  // A date in another month: moved there, and the month it emptied goes.
+  md = insertUpdateIntoMarkdown(md, liveUpd('d', 'D', '2026-10-14'));
+  assert.deepEqual(liveOrder(md), ['b', 'a', 'd', 'b2']);
+  assert.equal(md.includes('September 2026'), false);
+});
+
+test('an update that stands out of order on the live page is put right when it is pushed again', () => {
+  let md = LIVE_HEAD;
+  md = insertUpdateIntoMarkdown(md, liveUpd('l', 'Line management', '2026-10-06'));
+  md = insertUpdateIntoMarkdown(md, liveUpd('c', 'Contractors', '2026-10-20'));
+  // As the page was left by the older code: swap the two by hand.
+  const [first, second] = [md.indexOf('??? improvement "Improvement: Contractors'), md.indexOf('??? improvement "Improvement: Line management')];
+  const wrong = md.slice(0, first) + md.slice(second).trimEnd() + '\n\n' + md.slice(first, second).trimEnd() + '\n';
+  assert.deepEqual(liveOrder(wrong), ['l', 'c']);
+  assert.deepEqual(liveOrder(insertUpdateIntoMarkdown(wrong, liveUpd('c', 'Contractors', '2026-10-20'))), ['c', 'l']);
+});
